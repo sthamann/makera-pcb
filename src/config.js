@@ -87,9 +87,19 @@ export const defaultConfig = {
     peck: 0.6, // mm per peck
     plungeFeed: 60, // mm/min
     rpm: 10000,
+    millDiameter: 0.8, // mm endmill / corn bit used when strategy === 'mill'
+    millStepdown: 0.3, // mm Z descent per helical revolution
+    millFeedXY: 200, // mm/min helical XY feed
+    millRpm: 12000, // spindle RPM when strategy === 'mill'
+    millSegments: 24, // linear segments per 360° circle
     // Optional remap of Excellon diameters (mm) to the bit you actually own.
     // e.g. [{ from: 1.3, to: 1.2 }]
     remap: [],
+  },
+
+  gcode: {
+    makeraHeaders: false, // prepend ;@MKR|BEGIN..END metadata block + TOOLPATH_START for Makera Studio / Carvera Air
+    parkG28: false,       // end with G28 + M02 (Carvera clearance position) instead of G0 X0 Y0 + M30
   },
 
   outline: {
