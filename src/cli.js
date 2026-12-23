@@ -56,22 +56,44 @@ function main() {
   const outDir = args.out || 'makera-out';
 
   let inputs;
+  let detectedSide = null;
   if (args.copper || args.edge || args.drill) {
     const read = (p) => (p ? fs.readFileSync(p, 'utf8') : null);
-    inputs = { copper: read(args.copper), edge: read(args.edge), drill: read(args.drill), silk: read(args.silk) };
+    inputs = {
+      copper: read(args.copper),
+      edge: read(args.edge),
+      drill: read(args.drill),
+      silk: read(args.silk),
+      bottomSilk: read(args['bottom-silk']),
+    };
   } else if (args._[0]) {
     const loaded = loadFolder(args._[0]);
-    inputs = { copper: loaded.copper, edge: loaded.edge, drill: loaded.drill, silk: loaded.silk };
+    detectedSide = loaded.copperSide;
+    inputs = {
+      copper: loaded.copper,
+      edge: loaded.edge,
+      drill: loaded.drill,
+      silk: loaded.silk,
+      bottomSilk: loaded.bottomSilk,
+    };
     console.log('Detected files:');
-    for (const [role, p] of Object.entries(loaded.paths)) console.log(`  ${role.padEnd(7)} ${p || '(none)'}`);
+    for (const [role, p] of Object.entries(loaded.paths)) {
+      if (role === 'copperSide') console.log(`  side    ${p}`);
+      else console.log(`  ${role.padEnd(10)} ${p || '(none)'}`);
+    }
   } else {
-    console.error('Usage: makera-pcb <gerber-folder> [--out dir] [--config cfg.json] [--set key=value]');
+    console.error('Usage: makera-pcb <gerber-folder> [--out dir] [--config cfg.json] [--bottom-silk file] [--copper-side top|bottom] [--set key=value]');
     process.exit(1);
   }
 
   let config = {};
   if (args.config) config = JSON.parse(fs.readFileSync(args.config, 'utf8'));
   config = deepMerge(config, args.set);
+  if (args['copper-side']) {
+    config = deepMerge(config, { stock: { copperSide: args['copper-side'] } });
+  } else if (detectedSide === 'bottom' && config.stock?.copperSide == null) {
+    config = deepMerge(config, { stock: { copperSide: 'bottom' } });
+  }
 
   const result = runPipeline({ ...inputs, config });
 

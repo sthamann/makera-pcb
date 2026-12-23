@@ -6,9 +6,11 @@ import path from 'node:path';
 
 const PATTERNS = {
   copper: [/f[_.]?cu/i, /\.gtl$/i],
+  bottomCopper: [/b[_.]?cu/i, /bottom[_.-]?layer/i, /\.gbl$/i],
   edge: [/edge[_.]?cuts/i, /\.gm1$/i, /\.gko$/i, /profile/i],
-  drill: [/\.drl$/i, /-pth/i, /\.xln$/i, /\.nc$/i],
+  drill: [/(?:^|[^n])pth.*\.drl$/i, /\.drl$/i, /-pth/i, /\.xln$/i, /\.nc$/i],
   silk: [/f[_.]?silk/i, /\.gto$/i],
+  bottomSilk: [/b[_.]?silk/i, /\.gbo$/i],
 };
 
 function firstMatch(files, patterns) {
@@ -25,11 +27,15 @@ export function discoverFolder(dir) {
     const name = firstMatch(entries, PATTERNS[role]);
     return name ? path.join(dir, name) : null;
   };
+  const topCopper = pick('copper');
+  const bottomCopper = pick('bottomCopper');
   return {
-    copper: pick('copper'),
+    copper: topCopper || bottomCopper,
+    copperSide: topCopper ? 'top' : (bottomCopper ? 'bottom' : 'top'),
     edge: pick('edge'),
     drill: pick('drill'),
     silk: pick('silk'),
+    bottomSilk: pick('bottomSilk'),
   };
 }
 
@@ -39,8 +45,10 @@ export function loadFolder(dir) {
   return {
     paths,
     copper: read(paths.copper),
+    copperSide: paths.copperSide,
     edge: read(paths.edge),
     drill: read(paths.drill),
     silk: read(paths.silk),
+    bottomSilk: read(paths.bottomSilk),
   };
 }
