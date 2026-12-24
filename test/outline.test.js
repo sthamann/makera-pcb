@@ -63,3 +63,34 @@ test('inner cutouts offset inward and are cut before the outer profile', () => {
   // Outer profile still grows beyond the 20 mm board edge.
   assert.ok(Math.max(...outerXs) > 20);
 });
+
+test('holding tabs are only placed on the outer profile, never on inner cutouts', () => {
+  const outer = [
+    { points: [[0, 0], [40, 0]] },
+    { points: [[40, 0], [40, 30]] },
+    { points: [[40, 30], [0, 30]] },
+    { points: [[0, 30], [0, 0]] },
+  ];
+  // Small mounting hole (Ø2.7 mm): with 2.0 mm cutter, inward-offset circumference is ~2.2 mm
+  const smallHolePts = [];
+  for (let i = 0; i <= 36; i++) {
+    const a = (2 * Math.PI * i) / 36;
+    smallHolePts.push([5 + 1.35 * Math.cos(a), 5 + 1.35 * Math.sin(a)]);
+  }
+  // Larger inner cutout (7 x 7 mm)
+  const largeInner = [
+    { points: [[20, 10], [27, 10]] },
+    { points: [[27, 10], [27, 17]] },
+    { points: [[27, 17], [20, 17]] },
+    { points: [[20, 17], [20, 10]] },
+  ];
+  const cfg = structuredClone(defaultConfig);
+  cfg.outline.cutterDiameter = 2.0;
+  cfg.outline.tabs = 4;
+  cfg.outline.tabWidth = 2.0;
+  const res = generateOutline([...outer, { points: smallHolePts }, ...largeInner], cfg);
+  assert.equal(res.loops.length, 3);
+  assert.equal(res.loops[0].pts.filter((p) => p.tab).length, 0, 'small inner hole must have zero tabs');
+  assert.equal(res.loops[1].pts.filter((p) => p.tab).length, 0, 'larger inner cutout must have zero tabs');
+  assert.ok(res.loops[2].pts.filter((p) => p.tab).length > 0, 'outer profile must keep holding tabs');
+});
