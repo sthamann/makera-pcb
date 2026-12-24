@@ -7,8 +7,9 @@ import { generateIsolation } from './cam/isolation.js';
 import { generateClearing } from './cam/clearing.js';
 import { generateMaskRemoval } from './cam/mask.js';
 import { generateDrill } from './cam/drill.js';
+import { generateSlots } from './cam/slots.js';
 import { generateOutline } from './cam/outline.js';
-import { isolationGcode, clearingGcode, maskGcode, drillGcode, outlineGcode, combinedGcode, laserGcode } from './cam/gcode.js';
+import { isolationGcode, clearingGcode, maskGcode, drillGcode, slotGcode, outlineGcode, combinedGcode, laserGcode } from './cam/gcode.js';
 import { runChecks } from './cam/checks.js';
 import { buildReport } from './report.js';
 import {
@@ -90,10 +91,14 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
 
   let drillResult = { drills: [] };
   let drillGen = { groups: [], warnings: [] };
+  let slotsGen = { slots: [], cutterDiameter: cfg.slots?.cutterDiameter ?? 0.8, depth: 0, warnings: [] };
   if (drill) {
     drillResult = parseExcellon(drill);
     warnings.push(...drillResult.warnings.map((w) => `[drill] ${w}`));
     drillGen = generateDrill(drillResult.drills, cfg);
+    if (cfg.slots?.enable !== false) {
+      slotsGen = generateSlots(drillResult.drills, cfg);
+    }
   } else {
     warnings.push('No drill file provided — drilling step skipped.');
   }
@@ -189,6 +194,18 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     idx++;
   }
 
+  if (slotsGen.slots.length) {
+    const name = `${idx}_slots_${slotsGen.cutterDiameter.toFixed(2)}mm.nc`;
+    fileNames.slots = name;
+    files[name] = slotGcode(
+      slotsGen,
+      withTool('slots', 'slots'),
+      gcodeOrigin,
+      resolveFileTool('slots', cfg.slots?.rpm ?? 12000, DEFAULT_TOOL_NUMBER.slots),
+    );
+    idx++;
+  }
+
   if (outlineGen.loops.length) {
     const name = `${idx}_outline.nc`;
     fileNames.outline = name;
@@ -253,6 +270,15 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     diameter: g.bitDiameter,
     rpm: cfg.drill.rpm,
   })));
+  if (slotsGen.slots.length) {
+    operations.push({
+      id: 'slots',
+      title: `Langlöcher ${slotsGen.cutterDiameter.toFixed(2)} mm`,
+      toolType: 'endmill',
+      diameter: slotsGen.cutterDiameter,
+      rpm: cfg.slots?.rpm ?? 12000,
+    });
+  }
   if (outlineGen.loops.length) {
     operations.push({
       id: 'outline',
@@ -297,6 +323,10 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     const t = resolveTool(opId, cfg.drill.rpm);
     if (t) steps.push({ kind: 'drill', title: `Bohren ${g.bitDiameter.toFixed(2)} mm`, group: g, tool: t, cfg: withTool('drill', opId) });
   }
+  if (slotsGen.slots.length) {
+    const t = resolveTool('slots', cfg.slots?.rpm ?? 12000);
+    if (t) steps.push({ kind: 'slots', title: `Langlöcher ${slotsGen.cutterDiameter.toFixed(2)} mm`, slots: slotsGen, tool: t, cfg: withTool('slots', 'slots') });
+  }
   if (outlineGen.loops.length) {
     const t = resolveTool('outline', cfg.outline.rpm);
     if (t) steps.push({ kind: 'outline', title: 'Außenkontur', outline: outlineGen, tool: t, cfg: withTool('outline', 'outline') });
@@ -307,11 +337,12 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
   }
 
   // Rough machining-time estimates per operation (for the live fabrication view).
-  const times = estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, silkStrokes, laserOn, cfg, withTool });
+  const times = estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, slotsGen, outlineGen, silkStrokes, laserOn, cfg, withTool });
 
   const checks = runChecks({
     copperPolys,
     drill: drillGen,
+    slots: slotsGen,
     outline: outlineGen,
     cfg,
     boardBounds,
@@ -322,6 +353,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     board,
     iso,
     drill: drillGen,
+    slots: slotsGen,
     outline: outlineGen,
     checks,
     files: fileNames,
@@ -336,7 +368,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
   });
 
   const preview = buildPreview({
-    origin, board, copperPolys, silkPolys, iso, drillGen, outlineGen, cfg,
+    origin, board, copperPolys, silkPolys, iso, drillGen, slotsGen, outlineGen, cfg,
     laserStrokes: laserOn ? silkStrokes : [],
     clearingPaths: cfg.clearing.enable ? clearing.paths : [],
     maskPaths: cfg.solderMask?.enable ? maskGen.paths : [],
@@ -360,6 +392,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
       isolationRings: iso.ringCount,
       clearingRings: clearing.paths.length,
       drillGroups: drillGen.groups.map((g) => ({ diameter: g.bitDiameter, holes: g.holes.length })),
+      slots: slotsGen.slots.length,
       minCopperGap: checks.minCopperGap,
       totalSeconds: times.total,
     },
@@ -368,7 +401,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
 }
 
 // Rough time model: cutting distance / feed + per-feature plunge/travel overhead.
-function estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, silkStrokes, laserOn, cfg, withTool }) {
+function estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, slotsGen, outlineGen, silkStrokes, laserOn, cfg, withTool }) {
   const segLen = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
   const ringLen = (r) => { let L = 0; for (let i = 1; i < r.length; i++) L += segLen(r[i - 1], r[i]); if (r.length > 1) L += segLen(r[r.length - 1], r[0]); return L; };
   const byOp = {};
@@ -404,6 +437,19 @@ function estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, 
     const perHole = 2 + pecks * ((g.depth / Math.max(1, c.plungeFeed)) * 60);
     byOp[`drill:${g.bitDiameter.toFixed(2)}`] = g.holes.length * perHole;
   }
+  // slots
+  if (slotsGen && slotsGen.slots.length) {
+    const c = withTool('slots', 'slots').slots;
+    const step = Math.max(0.05, Number(c.depthPerPass) || 0.3);
+    const feedXY = Math.max(10, Number(c.feedXY) || 150);
+    const passes = Math.max(1, Math.ceil(slotsGen.depth / step));
+    let L = 0;
+    for (const s of slotsGen.slots) {
+      if (s.mode === 'centerline') L += Math.hypot(s.x2 - s.x1, s.y2 - s.y1) * (passes + 1);
+      else for (const r of s.rings) L += ringLen(r) * passes;
+    }
+    byOp.slots = (L / feedXY) * 60 + slotsGen.slots.length * 2;
+  }
   // outline
   if (outlineGen.loops.length) {
     const c = withTool('outline', 'outline').outline;
@@ -423,7 +469,7 @@ function estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, 
   return { byOp, total };
 }
 
-function buildPreview({ origin, board, copperPolys, silkPolys, iso, drillGen, outlineGen, cfg, laserStrokes, clearingPaths, maskPaths, maskPlunges, maskToolDiameter }) {
+function buildPreview({ origin, board, copperPolys, silkPolys, iso, drillGen, slotsGen, outlineGen, cfg, laserStrokes, clearingPaths, maskPaths, maskPlunges, maskToolDiameter }) {
   const tx = (x, y) => [round(x - origin.x), round(y - origin.y)];
   const copper = copperPolys.map((ring) => ring.map(([x, y]) => tx(x, y)));
   const silk = (silkPolys || []).map((ring) => ring.map(([x, y]) => tx(x, y)));
@@ -446,7 +492,12 @@ function buildPreview({ origin, board, copperPolys, silkPolys, iso, drillGen, ou
       return { x, y, tab: !!p.tab };
     }),
   }));
-  return { board, thickness: cfg.material.thickness, copper, silk, laser, isolation, clearing, maskRemoval, maskPlunges: maskPlungeDots, drills, outline };
+  const slots = (slotsGen?.slots || []).map((s) => {
+    const [x1, y1] = tx(s.x1, s.y1);
+    const [x2, y2] = tx(s.x2, s.y2);
+    return { x1, y1, x2, y2, width: s.width };
+  });
+  return { board, thickness: cfg.material.thickness, copper, silk, laser, isolation, clearing, maskRemoval, maskPlunges: maskPlungeDots, drills, slots, outline };
 }
 
 function round(v) {

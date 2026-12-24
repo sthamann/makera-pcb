@@ -12,7 +12,7 @@ export function generateDrill(drills, cfg) {
   for (const d of drills) {
     const effDia = remap.get(round3(d.diameter)) ?? d.diameter;
     const holes = orderNearest(d.holes.map((h) => [h.x, h.y]));
-    if (d.slots && d.slots.length) {
+    if (d.slots && d.slots.length && cfg.slots?.enable === false) {
       slotWarnings.push(
         `Tool ${d.tool} (${d.diameter.toFixed(2)} mm) has ${d.slots.length} slot(s); slots are not drilled and must be routed separately.`,
       );
