@@ -191,3 +191,69 @@ test('dowel overlap warning triggers when placement overlaps (5, 5)', () => {
     `expected dowel overlap warning, got ${JSON.stringify(res.checks.messages)}`,
   );
 });
+
+test('discoverFolder loads all drill files (PTH, NPTH, Via, .DRD) in deterministic order', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'makera-drills-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'board-F_Cu.gbr'), SIMPLE_COPPER);
+    fs.writeFileSync(path.join(tmp, 'board-Edge_Cuts.gbr'), SIMPLE_EDGE);
+    fs.writeFileSync(path.join(tmp, 'board-NPTH.drl'), SIMPLE_DRILL);
+    fs.writeFileSync(path.join(tmp, 'board-PTH.drl'), SIMPLE_DRILL);
+    fs.writeFileSync(path.join(tmp, 'board-PTH_Via.DRL'), SIMPLE_DRILL);
+    fs.writeFileSync(path.join(tmp, 'extra.DRD'), SIMPLE_DRILL);
+
+    const paths = discoverFolder(tmp);
+    assert.deepEqual(
+      paths.drills.map((p) => path.basename(p)),
+      ['board-PTH.drl', 'board-PTH_Via.DRL', 'board-NPTH.drl', 'extra.DRD'],
+    );
+    assert.ok(paths.drill.endsWith('board-PTH.drl'));
+    const loaded = loadFolder(tmp);
+    assert.equal(loaded.drills.length, 4);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('runPipeline merges multiple drill files and deduplicates same/near-identical diameters', () => {
+  const pth = `M48
+METRIC
+T1C0.3048
+T2C0.3050
+T3C1.000
+%
+T1
+X5.0Y5.0
+T2
+X10.0Y5.0
+T3
+X15.0Y10.0
+M30
+`;
+  const npth = `M48
+METRIC
+T1C1.000
+T2C3.200
+%
+T1
+X20.0Y10.0
+T2
+X30.0Y20.0
+M30
+`;
+  const res = runPipeline({
+    copper: SIMPLE_COPPER,
+    edge: SIMPLE_EDGE,
+    drill: [pth, npth],
+  });
+  // Expect 3 unique groups: ~0.30 (2 holes), 1.00 (2 holes), 3.20 (1 hole)
+  assert.equal(res.stats.drillGroups.length, 3);
+  const counts = Object.fromEntries(
+    res.stats.drillGroups.map((g) => [g.diameter.toFixed(2), g.holes]),
+  );
+  assert.deepEqual(counts, { '0.30': 2, '1.00': 2, '3.20': 1 });
+  // Ensure unique tool keys in fileNames.drill
+  const drillFiles = Object.values(res.fileNames.drill);
+  assert.equal(drillFiles.length, 3);
+  assert.equal(new Set(drillFiles).size, 3);
+});

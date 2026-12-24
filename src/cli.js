@@ -13,12 +13,14 @@ import { loadFolder } from './io.js';
 import { runPipeline } from './pipeline.js';
 
 function parseArgs(argv) {
-  const args = { _: [], set: {} };
+  const args = { _: [], set: {}, drill: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--set') {
       const [k, v] = argv[++i].split('=');
       setDeep(args.set, k, coerce(v));
+    } else if (a === '--drill') {
+      args.drill.push(argv[++i]);
     } else if (a.startsWith('--')) {
       const key = a.slice(2);
       const next = argv[i + 1];
@@ -57,12 +59,13 @@ function main() {
 
   let inputs;
   let detectedSide = null;
-  if (args.copper || args.edge || args.drill) {
+  if (args.copper || args.edge || args.drill.length) {
     const read = (p) => (p ? fs.readFileSync(p, 'utf8') : null);
+    const drillTexts = args.drill.map((p) => fs.readFileSync(p, 'utf8'));
     inputs = {
       copper: read(args.copper),
       edge: read(args.edge),
-      drill: read(args.drill),
+      drill: drillTexts.length > 1 ? drillTexts : (drillTexts[0] || null),
       silk: read(args.silk),
       bottomSilk: read(args['bottom-silk']),
     };
@@ -72,13 +75,15 @@ function main() {
     inputs = {
       copper: loaded.copper,
       edge: loaded.edge,
-      drill: loaded.drill,
+      drill: loaded.drills.length ? loaded.drills : null,
       silk: loaded.silk,
       bottomSilk: loaded.bottomSilk,
     };
     console.log('Detected files:');
     for (const [role, p] of Object.entries(loaded.paths)) {
-      if (role === 'copperSide') console.log(`  side    ${p}`);
+      if (role === 'drill') continue;
+      if (role === 'copperSide') console.log(`  ${'side'.padEnd(10)} ${p}`);
+      else if (role === 'drills') console.log(`  ${'drill'.padEnd(10)} ${p.length ? p.join(', ') : '(none)'}`);
       else console.log(`  ${role.padEnd(10)} ${p || '(none)'}`);
     }
   } else {

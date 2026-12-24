@@ -133,12 +133,17 @@ export function runPipeline({ copper, edge, drill, silk, bottomSilk, config = {}
     clearing = generateClearing(copperPolys, boardBounds, cfg, isolationToolWidth(cfg.isolation));
   }
 
-  let drillResult = { drills: [] };
+  const drillList = Array.isArray(drill) ? drill.filter(Boolean) : (drill ? [drill] : []);
+  let allDrills = [];
   let drillGen = { groups: [], warnings: [] };
-  if (drill) {
-    drillResult = parseExcellon(drill);
-    warnings.push(...drillResult.warnings.map((w) => `[drill] ${w}`));
-    drillGen = generateDrill(drillResult.drills, cfg);
+  if (drillList.length) {
+    drillList.forEach((drillText, i) => {
+      const parsed = parseExcellon(drillText);
+      const tag = drillList.length > 1 ? `[drill ${i + 1}]` : '[drill]';
+      warnings.push(...parsed.warnings.map((w) => `${tag} ${w}`));
+      allDrills.push(...parsed.drills);
+    });
+    drillGen = generateDrill(allDrills, cfg);
   } else {
     warnings.push('No drill file provided — drilling step skipped.');
   }
