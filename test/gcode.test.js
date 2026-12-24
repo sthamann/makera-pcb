@@ -225,3 +225,40 @@ test('pipeline individual files contain M6 and safe first Z', { skip: !haveGerbe
   assert.match(outline, /M6 T5/);
   assert.match(outline, /Z-1\.1\b/, 'tab plateau at -1.1 mm');
 });
+
+test('default isolation cutDepth matches auto-leveled Makera PCB depth (0.08 mm)', () => {
+  assert.equal(defaultConfig.isolation.cutDepth, 0.08);
+});
+
+test('vacuum.power emits M851 S<power> and vacuum.syncM400 emits M400 before M851/M852', () => {
+  const cfg = structuredClone(defaultConfig);
+  cfg.vacuum.power = 100;
+  cfg.vacuum.syncM400 = true;
+  const gcode = isolationGcode(tinyIso(cfg), cfg, { x: 0, y: 0 }, { number: 1, rpm: 12000 });
+  assert.match(gcode, /\nM400\nM851 S100\n/);
+  assert.match(gcode, /\nM400\nM852\n/);
+});
+
+test('gcode.dialect=makera emits T# M6, S# M3, and M05', () => {
+  const cfg = structuredClone(defaultConfig);
+  cfg.gcode.dialect = 'makera';
+  const gcode = isolationGcode(tinyIso(cfg), cfg, { x: 0, y: 0 }, { number: 2, label: 'V-Bit', rpm: 12000 });
+  assert.match(gcode, /\nT2 M6\n/);
+  assert.match(gcode, /\nS12000 M3\n/);
+  assert.match(gcode, /\nM05\n/);
+  assert.doesNotMatch(gcode, /\nM6 T2\n/);
+  assert.doesNotMatch(gcode, /\nM3 S12000\n/);
+  assert.doesNotMatch(gcode, /\nM5\n/);
+});
+
+test('laser program omits safeZ before M321 and emits spindle stop after M322', () => {
+  const cfg = structuredClone(defaultConfig);
+  const gStd = laserGcode([[[0, 0], [5, 5]]], cfg, { x: 0, y: 0 });
+  const m321 = gStd.indexOf('\nM321\n');
+  assert.equal(gStd.slice(0, m321).includes('G0 Z12'), false, 'no G0 Z12 before M321');
+  assert.match(gStd, /\nM322\nM5\n/);
+
+  cfg.gcode.dialect = 'makera';
+  const gMkr = laserGcode([[[0, 0], [5, 5]]], cfg, { x: 0, y: 0 });
+  assert.match(gMkr, /\nM322\nM05\n/);
+});

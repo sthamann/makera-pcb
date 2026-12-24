@@ -26,7 +26,7 @@ export function estimateMinCopperGap(copperPolys, maxCheck = 1.5) {
   return { gap: 2 * hi, islands: initial };
 }
 
-export function runChecks({ copperPolys, drill, outline, cfg, boardBounds }) {
+export function runChecks({ copperPolys, drill, slots = null, outline, cfg, boardBounds }) {
   const messages = [];
   const add = (level, text) => messages.push({ level, text });
 
@@ -98,6 +98,7 @@ export function runChecks({ copperPolys, drill, outline, cfg, boardBounds }) {
     }
   }
   if (drill.warnings) drill.warnings.forEach((w) => add('warn', w));
+  if (slots?.warnings) slots.warnings.forEach((w) => add('warn', w));
 
   // Isolation-pass width vs. gap (over-milling risk).
   if (gap != null && cfg.isolation.passes > 1) {

@@ -4,7 +4,7 @@
 
 import { isolationToolWidth } from './config.js';
 
-export function buildReport({ cfg, board, iso, drill, outline, checks, files, warnings, toolForOp, laserOn, clearingOn, silkPresent, placement }) {
+export function buildReport({ cfg, board, iso, drill, slots = null, outline, checks, files, warnings, toolForOp, laserOn, clearingOn, silkPresent, placement }) {
   const L = [];
   const p = (s = '') => L.push(s);
   const sm = !!cfg.solderMask?.enable;
@@ -44,6 +44,7 @@ export function buildReport({ cfg, board, iso, drill, outline, checks, files, wa
   p('- ' + isoTool.replace(/\*\*/g, '') + ' (Isolation)');
   if (clearingOn) p('- ' + clearTool.replace(/\*\*/g, '') + ' (Kupfer-Clearing / Flächenabtrag)');
   for (const g of drill.groups) p(`- Bohrer ${g.bitDiameter.toFixed(2)} mm (${g.holes.length}×)`);
+  if (slots?.slots?.length) p(`- Fräser ${slots.cutterDiameter.toFixed(2)} mm (${slots.slots.length} Langlöcher)`);
   if (outline.loops.length) p('- ' + outTool.replace(/\*\*/g, '') + ' (Außenkontur)');
   if (sm) {
     p('- UV-Lötstopplack + Roller + UV-Lampe (Makera PCB-Pack), Schleifblock, Isopropanol/Alkoholtücher');
@@ -109,6 +110,14 @@ export function buildReport({ cfg, board, iso, drill, outline, checks, files, wa
     ]);
   }
 
+  if (slots?.slots?.length) {
+    const t = toolLabel('slots', `Fräser ${slots.cutterDiameter.toFixed(2)} mm`);
+    step(`Langlöcher fräsen (${slots.slots.length}×)`, [
+      `- ⏸ **Werkzeug wechseln:** ${t}. \`M6\` in der Datei misst die Länge automatisch.`,
+      `- Programm **${files.slots || '(Slot-Datei)'}** laden, starten. Tiefe ${slots.depth.toFixed(2)} mm.`,
+    ]);
+  }
+
   if (outline.loops.length) {
     step('Außenkontur schneiden', [
       `- ⏸ **Werkzeug wechseln:** ${outTool}. \`M6\` in der Datei misst die Länge automatisch.`,
@@ -144,6 +153,9 @@ export function buildReport({ cfg, board, iso, drill, outline, checks, files, wa
   for (const g of drill.groups) {
     const opId = `drill:${g.bitDiameter.toFixed(2)}`;
     p(`| Bohren ${g.bitDiameter.toFixed(2)} mm | ${stripBold(toolLabel(opId, '–'))} | ${g.depth.toFixed(2)} mm | – | ${effRpm(opId, cfg.drill.rpm)} |`);
+  }
+  if (slots?.slots?.length) {
+    p(`| Langlöcher | ${stripBold(toolLabel('slots', '–'))} | ${slots.depth.toFixed(2)} mm | ${cfg.slots?.feedXY ?? 150} mm/min | ${effRpm('slots', cfg.slots?.rpm ?? 12000)} |`);
   }
   if (outline.loops.length) {
     const margin = cfg.outline.throughMargin ?? cfg.drill.throughMargin ?? 0.2;
