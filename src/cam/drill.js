@@ -6,24 +6,47 @@ export function generateDrill(drills, cfg) {
   const depth = material + cfg.drill.throughMargin;
   const remap = new Map((cfg.drill.remap || []).map((r) => [round3(r.from), r.to]));
 
-  const groups = [];
+  const merged = []; // [{ tool, nominalDiameter, bitDiameter, holes }]
+  const usedTools = new Set();
   const slotWarnings = [];
+  const MERGE_TOL = 0.005; // mm — combine duplicate/near-identical tools (e.g. 0.3048 & 0.3050 mm)
 
   for (const d of drills) {
     const effDia = remap.get(round3(d.diameter)) ?? d.diameter;
-    const holes = orderNearest(d.holes.map((h) => [h.x, h.y]));
     if (d.slots && d.slots.length) {
       slotWarnings.push(
         `Tool ${d.tool} (${d.diameter.toFixed(2)} mm) has ${d.slots.length} slot(s); slots are not drilled and must be routed separately.`,
       );
     }
-    if (!holes.length) continue;
+    if (!d.holes.length) continue;
+
+    let entry = merged.find((g) => Math.abs(g.bitDiameter - effDia) <= MERGE_TOL);
+    if (!entry) {
+      let toolKey = d.tool;
+      let suffix = 2;
+      while (usedTools.has(toolKey)) {
+        toolKey = `${d.tool}_${suffix++}`;
+      }
+      usedTools.add(toolKey);
+      entry = {
+        tool: toolKey,
+        nominalDiameter: d.diameter,
+        bitDiameter: effDia,
+        holes: [],
+      };
+      merged.push(entry);
+    }
+    for (const h of d.holes) entry.holes.push([h.x, h.y]);
+  }
+
+  const groups = [];
+  for (const entry of merged) {
     groups.push({
-      tool: d.tool,
-      nominalDiameter: d.diameter,
-      bitDiameter: effDia,
+      tool: entry.tool,
+      nominalDiameter: entry.nominalDiameter,
+      bitDiameter: entry.bitDiameter,
       depth,
-      holes,
+      holes: orderNearest(entry.holes),
     });
   }
 

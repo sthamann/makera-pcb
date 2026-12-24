@@ -13,12 +13,14 @@ import { loadFolder } from './io.js';
 import { runPipeline } from './pipeline.js';
 
 function parseArgs(argv) {
-  const args = { _: [], set: {} };
+  const args = { _: [], set: {}, drill: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--set') {
       const [k, v] = argv[++i].split('=');
       setDeep(args.set, k, coerce(v));
+    } else if (a === '--drill') {
+      args.drill.push(argv[++i]);
     } else if (a.startsWith('--')) {
       const key = a.slice(2);
       const next = argv[i + 1];
@@ -56,22 +58,47 @@ function main() {
   const outDir = args.out || 'makera-out';
 
   let inputs;
-  if (args.copper || args.edge || args.drill) {
+  let detectedSide = null;
+  if (args.copper || args.edge || args.drill.length) {
     const read = (p) => (p ? fs.readFileSync(p, 'utf8') : null);
-    inputs = { copper: read(args.copper), edge: read(args.edge), drill: read(args.drill), silk: read(args.silk) };
+    const drillTexts = args.drill.map((p) => fs.readFileSync(p, 'utf8'));
+    inputs = {
+      copper: read(args.copper),
+      edge: read(args.edge),
+      drill: drillTexts.length > 1 ? drillTexts : (drillTexts[0] || null),
+      silk: read(args.silk),
+      bottomSilk: read(args['bottom-silk']),
+    };
   } else if (args._[0]) {
     const loaded = loadFolder(args._[0]);
-    inputs = { copper: loaded.copper, edge: loaded.edge, drill: loaded.drill, silk: loaded.silk };
+    detectedSide = loaded.copperSide;
+    inputs = {
+      copper: loaded.copper,
+      edge: loaded.edge,
+      drill: loaded.drills.length ? loaded.drills : null,
+      silk: loaded.silk,
+      bottomSilk: loaded.bottomSilk,
+    };
     console.log('Detected files:');
-    for (const [role, p] of Object.entries(loaded.paths)) console.log(`  ${role.padEnd(7)} ${p || '(none)'}`);
+    for (const [role, p] of Object.entries(loaded.paths)) {
+      if (role === 'drill') continue;
+      if (role === 'copperSide') console.log(`  ${'side'.padEnd(10)} ${p}`);
+      else if (role === 'drills') console.log(`  ${'drill'.padEnd(10)} ${p.length ? p.join(', ') : '(none)'}`);
+      else console.log(`  ${role.padEnd(10)} ${p || '(none)'}`);
+    }
   } else {
-    console.error('Usage: makera-pcb <gerber-folder> [--out dir] [--config cfg.json] [--set key=value]');
+    console.error('Usage: makera-pcb <gerber-folder> [--out dir] [--config cfg.json] [--bottom-silk file] [--copper-side top|bottom] [--set key=value]');
     process.exit(1);
   }
 
   let config = {};
   if (args.config) config = JSON.parse(fs.readFileSync(args.config, 'utf8'));
   config = deepMerge(config, args.set);
+  if (args['copper-side']) {
+    config = deepMerge(config, { stock: { copperSide: args['copper-side'] } });
+  } else if (detectedSide === 'bottom' && config.stock?.copperSide == null) {
+    config = deepMerge(config, { stock: { copperSide: 'bottom' } });
+  }
 
   const result = runPipeline({ ...inputs, config });
 

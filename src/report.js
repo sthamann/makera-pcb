@@ -4,7 +4,7 @@
 
 import { isolationToolWidth } from './config.js';
 
-export function buildReport({ cfg, board, iso, drill, outline, checks, files, warnings, toolForOp, laserOn, clearingOn, silkPresent, placement }) {
+export function buildReport({ cfg, board, iso, drill, outline, checks, files, warnings, toolForOp, laserOn, bottomLaserOn, dowels, mirrorAxis, clearingOn, silkPresent, placement }) {
   const L = [];
   const p = (s = '') => L.push(s);
   const sm = !!cfg.solderMask?.enable;
@@ -23,7 +23,8 @@ export function buildReport({ cfg, board, iso, drill, outline, checks, files, wa
 
   p('# Fertigungs-Anleitung · Makera Carvera Air');
   p('');
-  p(`Board **${board.width.toFixed(2)} × ${board.height.toFixed(2)} mm**, einseitig (Kupfer oben, kein Spiegeln). Material ${cfg.material.thickness} mm FR4.`);
+  const isBottom = cfg.stock?.copperSide === 'bottom';
+  p(`Board **${board.width.toFixed(2)} × ${board.height.toFixed(2)} mm**, einseitig (${isBottom ? `Kupfer unten / B.Cu, in X gespiegelt um X = ${(mirrorAxis ?? 0).toFixed(2)} mm` : 'Kupfer oben / F.Cu, kein Spiegeln'}). Material ${cfg.material.thickness} mm FR4.`);
   if (cfg.stock?.sizeX && cfg.stock?.sizeY) {
     p(`Rohling: **${cfg.stock.sizeX} × ${cfg.stock.sizeY} mm**, ${cfg.stock.sides === 'double' ? 'doppelseitig' : 'einseitig'} (Makera-Standard).`);
   }
@@ -68,6 +69,13 @@ export function buildReport({ cfg, board, iso, drill, outline, checks, files, wa
   p('');
   let n = 1;
   const step = (title, lines) => { p(`### Schritt ${n++} · ${title}`); for (const l of lines) p(l); p(''); };
+
+  if (dowels) {
+    step('Passstifte bohren (Referenz für Seitenwechsel)', [
+      `- ⏸ **Werkzeug einsetzen:** ${toolLabel('dowels', `Bohrer ${dowels.diameter.toFixed(2)} mm`)}.`,
+      `- Programm **${files.dowels || '0_dowel_pins.nc'}** laden, starten. Bohrungen bei (${dowels.holes.map(([x, y]) => `X${x}/Y${y}`).join(', ')}), Tiefe ${dowels.depth.toFixed(2)} mm.`,
+    ]);
+  }
 
   step('Isolation fräsen', [
     `- ⏸ **Werkzeug einsetzen:** ${isoTool} (erst nach dem Leveling). Jede Einzeldatei startet mit \`M6\` — Werkzeuglänge wird automatisch gemessen.`,
@@ -121,6 +129,13 @@ export function buildReport({ cfg, board, iso, drill, outline, checks, files, wa
       '- ⚠️ **Laserschutzbrille aufsetzen.** ⏸ Lasermodul einsetzen (Kabel an 3-Pin-Buchse).',
       `- Programm **${files.laser}** laden. \`M321\` schaltet in den Lasermodus (Fokus Z0), gravierte Beschriftung mit ${Math.round((cfg.laser.power || 0) * 100)} % Leistung, \`M322\` beendet.`,
       sm ? '- Der Laser graviert die Beschriftung direkt auf den Lötstopplack.' : '- Ohne Lötstopplack graviert der Laser direkt aufs Board/Kupfer.',
+    ]);
+  }
+
+  if (bottomLaserOn) {
+    step('Silkscreen Unterseite mit Laser gravieren (gespiegelt)', [
+      '- ⚠️ **Laserschutzbrille aufsetzen.** ⏸ Lasermodul einsetzen.',
+      `- Programm **${files.bottomLaser}** laden (in X gespiegelt passend zur Unterseite).`,
     ]);
   }
 

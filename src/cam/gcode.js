@@ -34,6 +34,9 @@ function coord(x, y, z) {
 }
 
 function makeTransform(origin) {
+  if (origin && origin.mirrorX != null) {
+    return (x, y) => [origin.mirrorX - (x - origin.x), y - origin.y];
+  }
   return (x, y) => [x - origin.x, y - origin.y];
 }
 
@@ -42,10 +45,13 @@ function preamble(e) {
   e.raw('G90');
 }
 
-function fileHeader(e, title) {
+function fileHeader(e, title, origin = null) {
   e.comment(`makera-pcb :: ${title}`);
   e.comment(`generated ${new Date().toISOString()}`);
   e.comment('units: mm | absolute | work origin: bottom-left corner of board');
+  if (origin && origin.mirrorX != null) {
+    e.comment(`mirrored in X for bottom copper (B.Cu) flip around X = ${fmt(origin.mirrorX / 2)} mm`);
+  }
   preamble(e);
 }
 
@@ -257,7 +263,7 @@ export function emitOutlineMotion(e, outline, cfg, origin) {
 
 export function isolationGcode(iso, cfg, origin, tool = null) {
   const e = new Emitter();
-  fileHeader(e, `isolation (${iso.passes.length} pass, tool width ${iso.toolWidth.toFixed(3)} mm)`);
+  fileHeader(e, `isolation (${iso.passes.length} pass, tool width ${iso.toolWidth.toFixed(3)} mm)`, origin);
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool);
   spindleOn(e, tool?.rpm ?? cfg.isolation.rpm);
@@ -269,7 +275,7 @@ export function isolationGcode(iso, cfg, origin, tool = null) {
 
 export function clearingGcode(clearing, cfg, origin, tool = null) {
   const e = new Emitter();
-  fileHeader(e, `copper clearing (corn bit ${clearing.toolDiameter.toFixed(2)} mm, ${clearing.paths.length} rings)`);
+  fileHeader(e, `copper clearing (corn bit ${clearing.toolDiameter.toFixed(2)} mm, ${clearing.paths.length} rings)`, origin);
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool);
   spindleOn(e, tool?.rpm ?? cfg.clearing.rpm);
@@ -283,7 +289,7 @@ export function maskGcode(mask, cfg, origin, tool = null) {
   const e = new Emitter();
   const n = mask.paths.length + (mask.plunges?.length || 0);
   const passes = Math.max(1, Math.round(cfg.solderMask?.passes ?? 1));
-  fileHeader(e, `solder-mask removal (${mask.toolDiameter.toFixed(2)} mm mask tool, ${n} pads, ${passes}× pass)`);
+  fileHeader(e, `solder-mask removal (${mask.toolDiameter.toFixed(2)} mm mask tool, ${n} pads, ${passes}× pass)`, origin);
   // Mirrors Makera's own LED example (CopperCAM "PCB-UV-MASK(PART2)"): the UV
   // solder-mask bit is loaded via a normal M6 tool change WITH automatic tool-
   // length measurement — the reference file does exactly `T5 M06` — then the
@@ -302,7 +308,7 @@ export function maskGcode(mask, cfg, origin, tool = null) {
 
 export function drillGcode(group, cfg, origin, tool = null) {
   const e = new Emitter();
-  fileHeader(e, `drill ${group.bitDiameter.toFixed(2)} mm (${group.holes.length} holes)`);
+  fileHeader(e, `drill ${group.bitDiameter.toFixed(2)} mm (${group.holes.length} holes)`, origin);
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool);
   spindleOn(e, tool?.rpm ?? cfg.drill.rpm);
@@ -312,9 +318,28 @@ export function drillGcode(group, cfg, origin, tool = null) {
   return e.toString();
 }
 
+export function dowelGcode(dowels, cfg, tool = null) {
+  const e = new Emitter();
+  const dia = Number(dowels.diameter ?? cfg.dowels?.diameter ?? 2.0);
+  const depth = Number(dowels.depth ?? cfg.dowels?.depth ?? 8.0);
+  const peck = Math.max(0.05, Number(dowels.peck ?? cfg.dowels?.peck ?? 1.0));
+  const plungeFeed = Math.max(10, Number(dowels.plungeFeed ?? cfg.dowels?.plungeFeed ?? 200));
+  const rpm = tool?.rpm ?? Number(dowels.rpm ?? cfg.dowels?.rpm ?? 10000);
+  fileHeader(e, `alignment dowel pins ${dia.toFixed(2)} mm (${dowels.holes.length} holes, depth ${depth.toFixed(2)} mm)`);
+  e.comment('Drill symmetric alignment holes through the blank into the wasteboard before flipping.');
+  e.g0(null, null, cfg.safeZ);
+  emitToolChange(e, tool);
+  spindleOn(e, rpm);
+  vacuumOn(e, cfg);
+  const dowelCfg = { ...cfg, drill: { ...cfg.drill, peck, plungeFeed } };
+  emitDrillMotion(e, { depth, holes: dowels.holes }, dowelCfg, { x: 0, y: 0 });
+  footer(e, cfg);
+  return e.toString();
+}
+
 export function outlineGcode(outline, cfg, origin, tool = null) {
   const e = new Emitter();
-  fileHeader(e, `outline (cutter ${outline.cutterDiameter.toFixed(2)} mm, ${cfg.outline.tabs} tabs)`);
+  fileHeader(e, `outline (cutter ${outline.cutterDiameter.toFixed(2)} mm, ${cfg.outline.tabs} tabs)`, origin);
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool);
   spindleOn(e, tool?.rpm ?? cfg.outline.rpm);
@@ -332,7 +357,7 @@ export function outlineGcode(outline, cfg, origin, tool = null) {
 export function laserGcode(strokes, cfg, origin) {
   const tx = makeTransform(origin);
   const e = new Emitter();
-  fileHeader(e, `silkscreen laser (${strokes.length} paths, ${cfg.laser.passes} pass)`);
+  fileHeader(e, `silkscreen laser (${strokes.length} paths, ${cfg.laser.passes} pass)`, origin);
   e.comment('Wear laser goggles. Laser focus plane is Z0 after M321 calibration.');
   e.g0(null, null, cfg.safeZ);
   e.raw('M321'); // enter laser mode (drops any tool, calibrates focus offset)
@@ -377,7 +402,7 @@ function fmtN(n) {
 // come from the assigned tool where set).
 export function combinedGcode(steps, cfg, origin) {
   const e = new Emitter();
-  fileHeader(e, 'full job (isolation → drill → outline, M6 tool changes)');
+  fileHeader(e, 'full job (isolation → drill → outline, M6 tool changes)', origin);
   e.comment('Each M6 pauses for the tool and runs auto tool-length measurement.');
   e.g0(null, null, cfg.safeZ);
 

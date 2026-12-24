@@ -26,6 +26,7 @@ export const DEFAULT_TOOL_NUMBER = {
   isolation: 1,
   clearing: 4,
   outline: 5,
+  dowel: 5,
   drillBase: 6,
   maskRemove: 2,
   laser: 7,
@@ -42,6 +43,21 @@ export const defaultConfig = {
     sizeX: 150,
     sizeY: 100,
     sides: 'single',
+    copperSide: 'top',  // 'top' (F.Cu) | 'bottom' (B.Cu, mirrored in X)
+    mirrorAxis: 'auto', // 'auto' ('stock' when dowels enabled, else 'board') | 'stock' | 'board'
+  },
+
+  // Symmetric alignment dowel pins for flipping stock between top (F.SilkS) and
+  // mirrored bottom (B.Cu / drills / outline / B.SilkS) operations.
+  dowels: {
+    enable: false,     // emit 0_dowel_pins.nc (2 symmetric alignment holes for flipping stock)
+    diameter: 2.0,     // mm alignment pin / drill diameter
+    depth: 8.0,        // mm total depth (through PCB + ~6.5 mm into wasteboard)
+    peck: 1.0,         // mm per peck
+    plungeFeed: 200,   // mm/min
+    rpm: 10000,
+    insetX: 5.0,       // mm from left/right stock edges -> (insetX, insetY) & (sizeX - insetX, insetY)
+    insetY: 5.0,       // mm from bottom stock edge
   },
   origin: 'edge-cuts', // work origin at the outline bottom-left corner
   safeZ: CARVERA_SAFE_Z_DEFAULT, // rapid clearance above stock / clamps
