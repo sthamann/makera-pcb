@@ -225,3 +225,130 @@ test('pipeline individual files contain M6 and safe first Z', { skip: !haveGerbe
   assert.match(outline, /M6 T5/);
   assert.match(outline, /Z-1\.1\b/, 'tab plateau at -1.1 mm');
 });
+
+test('laser program emits explicit M3, G1 S0 blanking, and M5 before M322', () => {
+  const strokes = [
+    [[0, 0], [5, 0], [5, 5]],
+    [[10, 0], [15, 5]],
+  ];
+  const cfg = structuredClone(defaultConfig);
+  cfg.laser.power = 0.025;
+  cfg.laser.feedXY = 80;
+  cfg.laser.passes = 2;
+  const gcode = laserGcode(strokes, cfg, { x: 0, y: 0 });
+  const lines = gcode.split('\n');
+
+  const m321 = lines.indexOf('M321');
+  const z0 = lines.indexOf('G0 Z0');
+  const m3 = lines.indexOf('M3');
+  const m5 = lines.indexOf('M5');
+  const m322 = lines.indexOf('M322');
+  assert.ok(m321 >= 0 && z0 > m321 && m3 > z0, 'M3 emitted after M321 and G0 Z0');
+  assert.ok(m5 > m3 && m322 > m5, 'M5 emitted before M322');
+
+  let laserOn = false;
+  let blankingCount = 0;
+  for (const raw of lines) {
+    const l = raw.split(';')[0].trim();
+    if (!l) continue;
+    if (l === 'G1 S0') { laserOn = false; blankingCount++; continue; }
+    if (l === 'M5') { laserOn = false; continue; }
+    if (l.startsWith('G0 ')) {
+      assert.equal(laserOn, false, `G0 travel while laser on: "${l}"`);
+    }
+    if (l.startsWith('G1 ') && /S([0-9.]+)/.test(l)) {
+      const s = Number(l.match(/S([0-9.]+)/)[1]);
+      laserOn = s > 0;
+    }
+  }
+  assert.equal(blankingCount, 4, 'G1 S0 emitted after each polyline across both passes');
+});
+
+test('gcode.makeraHeaders emits valid @MKR block on line 1 and TOOLPATH_START', () => {
+  const cfg = structuredClone(defaultConfig);
+  cfg.gcode.makeraHeaders = true;
+  const iso = generateIsolation([[[0, 0], [10, 0], [10, 5], [0, 5]]], cfg.isolation);
+  const gcode = isolationGcode(iso, cfg, { x: 0, y: 0 }, { number: 1, label: 'V-Bit', rpm: 12000 }, {
+    tools: [{ number: 1, label: 'V-Bit', type: 'vbit', diameter: 0.2 }],
+    toolpaths: [{ number: 1, toolNumber: 1, name: 'isolation' }],
+    timeSeconds: 42.34,
+  });
+  const lines = gcode.split('\n');
+  assert.equal(lines[0], ';@MKR|BEGIN');
+  assert.ok(lines.includes(';@MKR|SCHEMA|v=1.0.0'));
+  assert.ok(lines.includes(';@MKR|MACHINE|id=CA1|name=Carvera Air'));
+  assert.ok(lines.includes(';@MKR|STOCK|id=cuboid|length=150|width=100|height=1.5|diameter=50'));
+  assert.ok(lines.includes(';@MKR|ORIGIN|id=0|type_name=topFrontLeft|x=-75|y=-50|z=0.75'));
+  assert.ok(lines.includes(';@MKR|TOOL|number=1|name=V-Bit|type=vbit|diameter=0.2'));
+  assert.ok(lines.includes(';@MKR|TIME|seconds=42.3'));
+  assert.ok(lines.includes(';@MKR|TOOLPATH|number=1|tool_number=1|name=isolation'));
+  assert.ok(lines.includes(';@MKR|END'));
+  assert.ok(lines.includes(';@MKR|TOOLPATH_START|toolpath_number=1'));
+
+  const endIdx = lines.indexOf(';@MKR|END');
+  const startIdx = lines.indexOf(';@MKR|TOOLPATH_START|toolpath_number=1');
+  const g21Idx = lines.indexOf('G21');
+  assert.ok(endIdx < g21Idx && g21Idx < startIdx, 'preamble precedes TOOLPATH_START');
+
+  // Combined job emits sequential TOOLPATH_START markers
+  const combined = combinedGcode([
+    { kind: 'isolation', title: 'Isolation', iso, tool: { number: 1, label: 'V-Bit', rpm: 12000 }, cfg },
+    { kind: 'outline', title: 'Outline', outline: { loops: [], cutterDiameter: 2 }, tool: { number: 5, label: 'Endmill', rpm: 12000 }, cfg },
+  ], cfg, { x: 0, y: 0 });
+  assert.ok(combined.startsWith(';@MKR|BEGIN\n'));
+  assert.match(combined, /;@MKR\|TOOLPATH_START\|toolpath_number=1\n/);
+  assert.match(combined, /;@MKR\|TOOLPATH_START\|toolpath_number=2\n/);
+});
+
+test('gcode.parkG28 emits G28 and M02 instead of G0 X0 Y0 and M30', () => {
+  const cfg = structuredClone(defaultConfig);
+  cfg.gcode.parkG28 = true;
+  const iso = generateIsolation([[[0, 0], [10, 0], [10, 5], [0, 5]]], cfg.isolation);
+  const gcode = isolationGcode(iso, cfg, { x: 0, y: 0 }, { number: 1, rpm: 12000 });
+  assert.match(gcode, /\nG28\n/);
+  assert.match(gcode, /\nM02\n$/);
+  assert.doesNotMatch(gcode, /\nG0 X0 Y0\n/);
+  assert.doesNotMatch(gcode, /\nM30\n$/);
+
+  const lcode = laserGcode([[[0, 0], [5, 5]]], cfg, { x: 0, y: 0 });
+  assert.match(lcode, /\nG28\n/);
+  assert.match(lcode, /\nM02\n$/);
+  assert.doesNotMatch(lcode, /\nM30\n$/);
+});
+
+test('default isolation cutDepth matches auto-leveled Makera PCB depth (0.08 mm)', () => {
+  assert.equal(defaultConfig.isolation.cutDepth, 0.08);
+});
+
+test('vacuum.power emits M851 S<power> and vacuum.syncM400 emits M400 before M851/M852', () => {
+  const cfg = structuredClone(defaultConfig);
+  cfg.vacuum.power = 100;
+  cfg.vacuum.syncM400 = true;
+  const gcode = isolationGcode(tinyIso(cfg), cfg, { x: 0, y: 0 }, { number: 1, rpm: 12000 });
+  assert.match(gcode, /\nM400\nM851 S100\n/);
+  assert.match(gcode, /\nM400\nM852\n/);
+});
+
+test('gcode.dialect=makera emits T# M6, S# M3, and M05', () => {
+  const cfg = structuredClone(defaultConfig);
+  cfg.gcode.dialect = 'makera';
+  const gcode = isolationGcode(tinyIso(cfg), cfg, { x: 0, y: 0 }, { number: 2, label: 'V-Bit', rpm: 12000 });
+  assert.match(gcode, /\nT2 M6\n/);
+  assert.match(gcode, /\nS12000 M3\n/);
+  assert.match(gcode, /\nM05\n/);
+  assert.doesNotMatch(gcode, /\nM6 T2\n/);
+  assert.doesNotMatch(gcode, /\nM3 S12000\n/);
+  assert.doesNotMatch(gcode, /\nM5\n/);
+});
+
+test('laser program omits safeZ before M321 and emits spindle stop after M322', () => {
+  const cfg = structuredClone(defaultConfig);
+  const gStd = laserGcode([[[0, 0], [5, 5]]], cfg, { x: 0, y: 0 });
+  const m321 = gStd.indexOf('\nM321\n');
+  assert.equal(gStd.slice(0, m321).includes('G0 Z12'), false, 'no G0 Z12 before M321');
+  assert.match(gStd, /\nM322\nM5\n/);
+
+  cfg.gcode.dialect = 'makera';
+  const gMkr = laserGcode([[[0, 0], [5, 5]]], cfg, { x: 0, y: 0 });
+  assert.match(gMkr, /\nM322\nM05\n/);
+});

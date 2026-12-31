@@ -26,6 +26,8 @@ export const DEFAULT_TOOL_NUMBER = {
   isolation: 1,
   clearing: 4,
   outline: 5,
+  dowel: 5,
+  slots: 5,
   drillBase: 6,
   maskRemove: 2,
   laser: 7,
@@ -42,6 +44,21 @@ export const defaultConfig = {
     sizeX: 150,
     sizeY: 100,
     sides: 'single',
+    copperSide: 'top',  // 'top' (F.Cu) | 'bottom' (B.Cu, mirrored in X)
+    mirrorAxis: 'auto', // 'auto' ('stock' when dowels enabled, else 'board') | 'stock' | 'board'
+  },
+
+  // Symmetric alignment dowel pins for flipping stock between top (F.SilkS) and
+  // mirrored bottom (B.Cu / drills / outline / B.SilkS) operations.
+  dowels: {
+    enable: false,     // emit 0_dowel_pins.nc (2 symmetric alignment holes for flipping stock)
+    diameter: 2.0,     // mm alignment pin / drill diameter
+    depth: 8.0,        // mm total depth (through PCB + ~6.5 mm into wasteboard)
+    peck: 1.0,         // mm per peck
+    plungeFeed: 200,   // mm/min
+    rpm: 10000,
+    insetX: 5.0,       // mm from left/right stock edges -> (insetX, insetY) & (sizeX - insetX, insetY)
+    insetY: 5.0,       // mm from bottom stock edge
   },
   origin: 'edge-cuts', // work origin at the outline bottom-left corner
   safeZ: CARVERA_SAFE_Z_DEFAULT, // rapid clearance above stock / clamps
@@ -63,6 +80,8 @@ export const defaultConfig = {
   // dwell (G4) run-on so dust still in the air gets collected.
   vacuum: {
     enable: true, // automation on by default
+    power: null, // optional 0..100 PWM duty for M851 S<power> (e.g. 100, matching Carvera.cps); null emits bare M851
+    syncM400: false, // emit M400 before M851/M852 so the motion planner drains first
     lingerSec: VACUUM_LINGER_DEFAULT_S, // run-on after the job (G4 P<sec>)
     pauseToolChange: false, // switch off while an M6 waits for the tool swap
     laser: true, // also run during the separate laser program
@@ -73,12 +92,26 @@ export const defaultConfig = {
     vbitAngleDeg: 30, // full included angle
     tipWidth: 0.2, // mm flat at the very tip (PCB pack: V-Bit 30° 0.2 mm)
     endmillDiameter: 0.2, // used when tool === 'endmill'
-    cutDepth: 0.15, // mm into copper/FR4
+    cutDepth: 0.08, // mm into copper/FR4 (matches Makera Studio / FlatCAM -0.05..-0.10 mm)
     passes: 2, // number of concentric isolation passes
     overlap: 0.4, // fraction of tool width overlapped between passes
     feedXY: 300, // mm/min
     plungeFeed: 120, // mm/min
     rpm: 12000,
+  },
+
+  slots: {
+    enable: true, // mill routed Excellon slots (G85 and M15/M16) instead of skipping them
+    cutterDiameter: 0.8, // mm endmill / corn bit used to mill slots
+    depthPerPass: 0.3, // mm Z descent per ramp pass
+    throughMargin: 0.3, // extra depth below material bottom
+    feedXY: 150, // mm/min slot milling XY feed
+    plungeFeed: 60, // mm/min Z touch feed
+    rpm: 12000,
+  },
+
+  gcode: {
+    dialect: 'standard', // 'standard' (M6 T1 / M3 S12000 / M5) | 'makera' (T1 M6 / S12000 M3 / M05)
   },
 
   drill: {
@@ -87,9 +120,19 @@ export const defaultConfig = {
     peck: 0.6, // mm per peck
     plungeFeed: 60, // mm/min
     rpm: 10000,
+    millDiameter: 0.8, // mm endmill / corn bit used when strategy === 'mill'
+    millStepdown: 0.3, // mm Z descent per helical revolution
+    millFeedXY: 200, // mm/min helical XY feed
+    millRpm: 12000, // spindle RPM when strategy === 'mill'
+    millSegments: 24, // linear segments per 360° circle
     // Optional remap of Excellon diameters (mm) to the bit you actually own.
     // e.g. [{ from: 1.3, to: 1.2 }]
     remap: [],
+  },
+
+  gcode: {
+    makeraHeaders: false, // prepend ;@MKR|BEGIN..END metadata block + TOOLPATH_START for Makera Studio / Carvera Air
+    parkG28: false,       // end with G28 + M02 (Carvera clearance position) instead of G0 X0 Y0 + M30
   },
 
   outline: {

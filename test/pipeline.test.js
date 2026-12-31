@@ -6,10 +6,8 @@ import { runPipeline } from '../src/pipeline.js';
 
 // Example board: prefer the sibling ../platine checkout, fall back to the
 // bundled copy in ./gerbers (same files the "Load example board" button uses).
-const gerberDir = [
-  fileURLToPath(new URL('../../platine/gerbers/', import.meta.url)),
-  fileURLToPath(new URL('../gerbers/', import.meta.url)),
-].find((d) => fs.existsSync(d + 'i2c_bus_board-F_Cu.gbr')) || '';
+// Tests use the committed fixture, independent of neighboring workspaces.
+const gerberDir = fileURLToPath(new URL('../gerbers/', import.meta.url));
 const files = {
   copper: gerberDir + 'i2c_bus_board-F_Cu.gbr',
   edge: gerberDir + 'i2c_bus_board-Edge_Cuts.gbr',
@@ -26,15 +24,15 @@ test('end-to-end on the real i2c board', { skip: !havePlatine }, () => {
     config: { stock: { sizeX: 200, sizeY: 150 } },
   });
 
-  assert.ok(Math.abs(result.board.width - 138.5) < 0.2, `width ${result.board.width}`);
-  assert.ok(Math.abs(result.board.height - 30) < 0.2, `height ${result.board.height}`);
+  assert.ok(Math.abs(result.board.width - 98) < 0.2, `width ${result.board.width}`);
+  assert.ok(Math.abs(result.board.height - 53) < 0.2, `height ${result.board.height}`);
 
-  // Two drill diameters: 1.0 mm and 1.3 mm.
-  assert.equal(result.stats.drillGroups.length, 2);
+  // Component holes: 1.0/1.3 mm; four mounting holes: 3.2 mm.
+  assert.equal(result.stats.drillGroups.length, 3);
   const diams = result.stats.drillGroups.map((g) => Math.round(g.diameter * 10) / 10).sort();
-  assert.deepEqual(diams, [1, 1.3]);
+  assert.deepEqual(diams, [1, 1.3, 3.2]);
   const totalHoles = result.stats.drillGroups.reduce((a, g) => a + g.holes, 0);
-  assert.equal(totalHoles, 54);
+  assert.equal(totalHoles, 58);
 
   // Millable gap and no hard errors.
   assert.ok(result.stats.minCopperGap > 0.18, `gap ${result.stats.minCopperGap}`);
@@ -61,6 +59,7 @@ test('builds a combined M6 program when tools are assigned', { skip: !havePlatin
     { number: 1, type: 'vbit', diameter: 0.1, label: 'V-Bit 30°' },
     { number: 2, type: 'drill', diameter: 1.0 },
     { number: 3, type: 'drill', diameter: 1.3 },
+    { number: 8, type: 'drill', diameter: 3.2 },
     { number: 4, type: 'endmill', diameter: 1.0 },
   ];
   const result = runPipeline({
@@ -69,14 +68,14 @@ test('builds a combined M6 program when tools are assigned', { skip: !havePlatin
     drill: read(files.drill),
     config: {
       tools,
-      toolAssignment: { isolation: 1, 'drill:1.00': 2, 'drill:1.30': 3, outline: 4 },
+      toolAssignment: { isolation: 1, 'drill:1.00': 2, 'drill:1.30': 3, 'drill:3.20': 8, outline: 4 },
     },
   });
   const combined = result.files['0_full_job.nc'];
   assert.ok(combined, 'combined program produced');
   // tool changes present in the isolation -> drill -> outline order
   const order = [...combined.matchAll(/M6 T(\d+)/g)].map((m) => Number(m[1]));
-  assert.deepEqual(order, [1, 2, 3, 4]);
+  assert.deepEqual(order, [1, 2, 3, 8, 4]);
   assert.match(combined, /\nM30\n$/);
 });
 
@@ -204,6 +203,7 @@ test('combined job includes clearing but never laser/mask steps', { skip: !haveP
     { number: 1, type: 'vbit', diameter: 0.1, label: 'V-Bit 30°' },
     { number: 2, type: 'drill', diameter: 1.0 },
     { number: 3, type: 'drill', diameter: 1.3 },
+    { number: 8, type: 'drill', diameter: 3.2 },
     { number: 4, type: 'endmill', diameter: 1.0 },
     { number: 6, type: 'endmill', diameter: 0.8, label: 'Corn-Bit' },
     { number: 10, type: 'endmill', diameter: 0.9, label: 'Lötstopplack-Entferner' },
@@ -220,7 +220,7 @@ test('combined job includes clearing but never laser/mask steps', { skip: !haveP
       solderMask: { enable: true },
       tools,
       toolAssignment: {
-        isolation: 1, clearing: 6, 'drill:1.00': 2, 'drill:1.30': 3, outline: 4,
+        isolation: 1, clearing: 6, 'drill:1.00': 2, 'drill:1.30': 3, 'drill:3.20': 8, outline: 4,
         maskRemove: 10, laser: 11,
       },
     },
@@ -228,7 +228,7 @@ test('combined job includes clearing but never laser/mask steps', { skip: !haveP
   const combined = result.files['0_full_job.nc'];
   assert.ok(combined, 'combined program produced despite separate laser/mask ops');
   const order = [...combined.matchAll(/M6 T(\d+)/g)].map((m) => Number(m[1]));
-  assert.deepEqual(order, [1, 6, 2, 3, 4], 'isolation → clearing → drills → outline');
+  assert.deepEqual(order, [1, 6, 2, 3, 8, 4], 'isolation → clearing → drills → outline');
   assert.ok(!combined.includes('M321'), 'no laser mode in the spindle job');
   assert.ok(!order.includes(10), 'mask-removal tool not part of the spindle job');
   assert.ok(!order.includes(11), 'laser tool not part of the spindle job');
@@ -310,13 +310,13 @@ test('placement offset shifts EVERY operation in the g-code, preview stays board
 test('placement offset feeds the stock-fit check (fits at 0, fails displaced)', { skip: !havePlatine }, () => {
   const read = (p) => fs.readFileSync(p, 'utf8');
   const input = { copper: read(files.copper), edge: read(files.edge), drill: read(files.drill) };
-  // the 138.5 mm board fits the 150×100 blank at the corner (7.5 mm of play) …
+  // the committed 98 mm board fits the 150×100 blank at the corner …
   const atCorner = runPipeline({ ...input, config: { stock: { sizeX: 150, sizeY: 100 } } });
   assert.ok(atCorner.checks.messages.some((m) => m.level === 'ok' && /passt auf den Rohling/i.test(m.text)));
-  // … but not when dragged 10 mm to the right
+  // … but not when dragged 60 mm to the right
   const displaced = runPipeline({
     ...input,
-    config: { stock: { sizeX: 150, sizeY: 100 }, placement: { offsetX: 10, offsetY: 0 } },
+    config: { stock: { sizeX: 150, sizeY: 100 }, placement: { offsetX: 60, offsetY: 0 } },
   });
   assert.ok(displaced.checks.messages.some((m) => m.level === 'error' && /passt NICHT/i.test(m.text) && /Versatz/i.test(m.text)));
 });

@@ -70,8 +70,10 @@
             </div>
             <div class="slots">
               <div class="slot" data-role="copper"><span class="slot-label" data-i18n="files.copper">Kupfer (F.Cu)</span><span class="slot-name" data-name>—</span></div>
+              <div class="slot" data-role="bottomCopper"><span class="slot-label" data-i18n="files.bottomCopper">Kupfer (B.Cu)</span><span class="slot-name" data-name>—</span></div>
               <div class="slot" data-role="edge"><span class="slot-label" data-i18n="files.edge">Umriss (Edge.Cuts)</span><span class="slot-name" data-name>—</span></div>
               <div class="slot" data-role="drill"><span class="slot-label" data-i18n="files.drill">Bohrdaten (.drl)</span><span class="slot-name" data-name>—</span></div>
+              <div class="slot" data-role="bottomSilk"><span class="slot-label" data-i18n="files.bottomSilk">Silkscreen (B.SilkS)</span><span class="slot-name" data-name>—</span></div>
               <div class="slot" data-role="silk"><span class="slot-label" data-i18n="files.silk">Silkscreen (optional)</span><span class="slot-name" data-name>—</span></div>
             </div>
           </div>
@@ -80,6 +82,7 @@
             <fieldset>
               <legend data-i18n="mat.legend">Makera-PCB-Rohling</legend>
               <label><span data-i18n="mat.material">Material</span><select id="matPreset"></select></label>
+              <label><span data-i18n="mat.copperSide">Kupferseite</span><select data-path="stock.copperSide"><option value="top" data-i18n="mat.top">Oberseite (F.Cu)</option><option value="bottom" data-i18n="mat.bottom">Unterseite (B.Cu, gespiegelt)</option></select></label>
               <label><span data-i18n="mat.stockX">Stock X (mm)</span><input type="number" step="1" data-path="stock.sizeX" value="150" /></label>
               <label><span data-i18n="mat.stockY">Stock Y (mm)</span><span style="display:flex;gap:4px"><input type="number" step="1" data-path="stock.sizeY" value="100" /><button id="swapStock" class="btn ghost small" data-i18n-title="mat.swap" title="X/Y tauschen" type="button">⇄</button></span></label>
               <label><span data-i18n="mat.thickness">Materialdicke Z (mm)</span><input type="number" step="0.1" data-path="material.thickness" value="1.5" /></label>
@@ -116,7 +119,7 @@
               <label><span data-i18n="iso.angle">V-Bit Winkel (°)</span><input type="number" step="1" data-path="isolation.vbitAngleDeg" value="30" /></label>
               <label><span data-i18n="iso.tip">Spitzenbreite (mm)</span><input type="number" step="0.01" data-path="isolation.tipWidth" value="0.2" /></label>
               <label><span data-i18n="iso.endmillDia">Flachfräser Ø (mm)</span><input type="number" step="0.05" data-path="isolation.endmillDiameter" value="0.2" /></label>
-              <label><span data-i18n="iso.cutDepth">Frästiefe (mm)</span><input type="number" step="0.01" data-path="isolation.cutDepth" value="0.15" /></label>
+              <label><span data-i18n="iso.cutDepth">Frästiefe (mm)</span><input type="number" step="0.01" data-path="isolation.cutDepth" value="0.08" /></label>
               <label><span data-i18n="iso.passes">Bahnen</span><input type="number" step="1" min="1" data-path="isolation.passes" value="2" /></label>
               <label><span data-i18n="iso.overlap">Überlappung</span><input type="number" step="0.05" data-path="isolation.overlap" value="0.4" /></label>
               <label><span data-i18n="iso.feed">Vorschub XY</span><input type="number" step="10" data-path="isolation.feedXY" value="300" /></label>
@@ -124,10 +127,25 @@
             </fieldset>
             <fieldset>
               <legend data-i18n="drill.legend">Bohren</legend>
+              <label><span data-i18n="drill.strategy">Verfahren</span><select data-path="drill.strategy"><option value="drill" data-i18n="drill.peckMode">Bohren</option><option value="mill" data-i18n="drill.millMode">Helikal fräsen</option></select></label>
+              <label><span data-i18n="drill.millDia">Fräser Ø (mm)</span><input type="number" step="0.1" min="0.1" data-path="drill.millDiameter" value="0.8" /></label>
               <label><span data-i18n="drill.through">Durchbruch-Zugabe (mm)</span><input type="number" step="0.1" data-path="drill.throughMargin" value="0.3" /></label>
               <label><span data-i18n="drill.peck">Peck-Tiefe (mm)</span><input type="number" step="0.1" data-path="drill.peck" value="0.6" /></label>
               <label><span data-i18n="drill.plunge">Plunge-Vorschub</span><input type="number" step="5" data-path="drill.plungeFeed" value="60" /></label>
               <label><span data-i18n="drill.rpm">Drehzahl</span><input type="number" step="500" data-path="drill.rpm" value="10000" /></label>
+            </fieldset>
+            <fieldset>
+              <legend data-i18n="slots.legend">Langlöcher</legend>
+              <label><span data-i18n="slots.enable">Langlöcher fräsen</span><input type="checkbox" data-path="slots.enable" checked /></label>
+              <label><span data-i18n="slots.dia">Fräser Ø (mm)</span><input type="number" step="0.1" min="0.1" data-path="slots.cutterDiameter" value="0.8" /></label>
+              <label><span data-i18n="slots.depth">Tiefe pro Bahn (mm)</span><input type="number" step="0.05" min="0.05" data-path="slots.depthPerPass" value="0.3" /></label>
+            </fieldset>
+            <fieldset>
+              <legend data-i18n="dowels.legend">Passstifte zum Wenden</legend>
+              <label><span data-i18n="dowels.enable">Passstiftlöcher bohren</span><input type="checkbox" data-path="dowels.enable" /></label>
+              <label><span data-i18n="dowels.dia">Bohrer Ø (mm)</span><input type="number" step="0.1" min="0.1" data-path="dowels.diameter" value="2" /></label>
+              <label><span data-i18n="dowels.depth">Gesamttiefe (mm)</span><input type="number" step="0.5" min="0.1" data-path="dowels.depth" value="8" /></label>
+              <p class="muted" data-i18n="dowels.note">Die Löcher reichen durch den Rohling in die Opferplatte. Tiefe und Bohrer vor dem Start prüfen.</p>
             </fieldset>
             <fieldset>
               <legend data-i18n="out.legend">Außenkontur</legend>

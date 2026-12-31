@@ -83,6 +83,7 @@ test('pipeline wires clearing into files/operations/preview/combined', { skip: !
     { number: 1, type: 'vbit', diameter: 0.1, label: 'V-Bit 30°' },
     { number: 2, type: 'drill', diameter: 1.0 },
     { number: 3, type: 'drill', diameter: 1.3 },
+    { number: 8, type: 'drill', diameter: 3.2 },
     { number: 4, type: 'endmill', diameter: 1.0 },
     { number: 5, type: 'endmill', diameter: 1.0, label: 'Corn bit' },
   ];
@@ -93,7 +94,7 @@ test('pipeline wires clearing into files/operations/preview/combined', { skip: !
     config: {
       clearing: { enable: true },
       tools,
-      toolAssignment: { isolation: 1, clearing: 5, 'drill:1.00': 2, 'drill:1.30': 3, outline: 4 },
+      toolAssignment: { isolation: 1, clearing: 5, 'drill:1.00': 2, 'drill:1.30': 3, 'drill:3.20': 8, outline: 4 },
     },
   });
 
@@ -123,7 +124,7 @@ test('pipeline wires clearing into files/operations/preview/combined', { skip: !
   const combined = result.files['0_full_job.nc'];
   assert.ok(combined, 'combined program produced');
   const order = [...combined.matchAll(/M6 T(\d+)/g)].map((m) => Number(m[1]));
-  assert.deepEqual(order, [1, 5, 2, 3, 4]);
+  assert.deepEqual(order, [1, 5, 2, 3, 8, 4]);
 });
 
 test('pipeline omits clearing when disabled (default)', { skip: !haveGerbers }, () => {
