@@ -104,8 +104,17 @@ function parkAndEnd(e, cfg) {
   e.raw(cfg.gcode?.parkG28 ? 'M02' : 'M30');
 }
 
-function spindleOn(e, rpm) {
-  e.raw(`M3 S${Math.round(rpm)}`);
+function isMakeraDialect(cfg) {
+  return cfg?.gcode?.dialect === 'makera';
+}
+
+function spindleStopCmd(cfg) {
+  return isMakeraDialect(cfg) ? 'M05' : 'M5';
+}
+
+function spindleOn(e, rpm, cfg = null) {
+  const r = Math.round(rpm);
+  e.raw(isMakeraDialect(cfg) ? `S${r} M3` : `M3 S${r}`);
   e.raw('G4 P2');
 }
 
@@ -119,9 +128,23 @@ function vacuumEnabled(cfg) {
   return !!cfg.vacuum?.enable;
 }
 
+function vacuumOnCmd(cfg) {
+  if (cfg.vacuum?.power != null && Number.isFinite(Number(cfg.vacuum.power))) {
+    const p = Math.max(0, Math.min(100, Math.round(Number(cfg.vacuum.power))));
+    return `${VACUUM_ON_COMMAND} S${p}`;
+  }
+  return VACUUM_ON_COMMAND;
+}
+
+function emitVacuumOff(e, cfg) {
+  if (cfg.vacuum?.syncM400) e.raw('M400');
+  e.raw(VACUUM_OFF_COMMAND);
+}
+
 function vacuumOn(e, cfg) {
   if (!vacuumEnabled(cfg)) return;
-  e.raw(VACUUM_ON_COMMAND); // external port on — vacuum runs while cutting
+  if (cfg.vacuum?.syncM400) e.raw('M400');
+  e.raw(vacuumOnCmd(cfg)); // external port on — vacuum runs while cutting
 }
 
 // Program-end run-on: park first (M5 + safe Z + origin), then dwell so the
@@ -132,18 +155,18 @@ function vacuumOffWithLinger(e, cfg) {
   const linger = Math.max(0, Number(cfg.vacuum?.lingerSec ?? VACUUM_LINGER_DEFAULT_S));
   e.comment(`vacuum run-on ${fmt(linger)} s, then external port off`);
   if (linger > 0) e.raw(`G4 P${fmt(linger)}`);
-  e.raw(VACUUM_OFF_COMMAND);
+  emitVacuumOff(e, cfg);
 }
 
 // Firmware requires spindle off before M6; each M6 pauses for the swap and runs
 // automatic tool-length measurement on the Carvera Air.
-function emitToolChange(e, tool) {
+function emitToolChange(e, tool, cfg = null) {
   if (!tool || tool.number == null) return;
-  e.raw('M5');
+  e.raw(spindleStopCmd(cfg));
   e.comment(
     `Tool change T${tool.number}${tool.label ? ' (' + tool.label + ')' : ''} — pause, insert tool, resume for auto length measurement`,
   );
-  e.raw(`M6 T${tool.number}`);
+  e.raw(isMakeraDialect(cfg) ? `T${tool.number} M6` : `M6 T${tool.number}`);
 }
 
 function outlineTotalDepth(cfg) {
@@ -156,7 +179,7 @@ function outlineTabFloor(cfg) {
 }
 
 function footer(e, cfg) {
-  e.raw('M5');
+  e.raw(spindleStopCmd(cfg));
   e.g0(null, null, cfg.safeZ);
   parkAndEnd(e, cfg);
 }
@@ -365,6 +388,82 @@ export function emitDrillMotion(e, group, cfg, origin) {
   }
 }
 
+export function emitSlotMotion(e, slotsGen, cfg, origin) {
+  const tx = makeTransform(origin);
+  const depth = slotsGen.depth;
+  const step = Math.max(0.05, Number(cfg.slots?.depthPerPass) || 0.3);
+  const feedXY = Math.max(10, Number(cfg.slots?.feedXY) || 150);
+  const plungeFeed = Math.max(10, Number(cfg.slots?.plungeFeed) || 60);
+
+  for (const slot of slotsGen.slots) {
+    if (slot.mode === 'centerline') {
+      const [x1, y1] = tx(slot.x1, slot.y1);
+      const [x2, y2] = tx(slot.x2, slot.y2);
+      e.comment(`slot width=${fmt(slot.width)} mm (centerline ramp)`);
+      e.g0(null, null, cfg.safeZ);
+      e.g0(x1, y1, null);
+      e.g0(null, null, cfg.travelZ);
+      e.g1(null, null, 0, plungeFeed);
+      let z = 0;
+      let atEnd = false;
+      while (z > -depth + PECK_DEPTH_EPSILON) {
+        z = Math.max(-depth, z - step);
+        if (!atEnd) e.g1(x2, y2, z, feedXY);
+        else e.g1(x1, y1, z, feedXY);
+        atEnd = !atEnd;
+      }
+      // Flat cleanup pass along full slot length at final depth
+      if (!atEnd) e.g1(x2, y2, -depth, feedXY);
+      else e.g1(x1, y1, -depth, feedXY);
+      e.g0(null, null, cfg.travelZ);
+    } else if (slot.rings.length) {
+      const ring0 = slot.rings[0];
+      const [sx, sy] = tx(ring0[0][0], ring0[0][1]);
+      const [mx, my] = tx((slot.x1 + slot.x2) / 2, (slot.y1 + slot.y2) / 2);
+      e.comment(`slot width=${fmt(slot.width)} mm (pocket, ${slot.rings.length} rings)`);
+      e.g0(null, null, cfg.safeZ);
+      e.g0(sx, sy, null);
+      e.g0(null, null, cfg.travelZ);
+      e.g1(null, null, 0, plungeFeed);
+
+      let zPrev = 0;
+      while (zPrev > -depth + PECK_DEPTH_EPSILON) {
+        const zCur = Math.max(-depth, zPrev - step);
+        // Ramp smoothly down around the innermost ring to avoid plunge shocks
+        for (let i = 1; i < ring0.length; i++) {
+          const frac = i / ring0.length;
+          const [px, py] = tx(ring0[i][0], ring0[i][1]);
+          e.g1(px, py, zPrev + (zCur - zPrev) * frac, feedXY);
+        }
+        e.g1(sx, sy, zCur, feedXY);
+        // Finish innermost ring flat at zCur
+        for (let i = 1; i < ring0.length; i++) {
+          const [px, py] = tx(ring0[i][0], ring0[i][1]);
+          e.g1(px, py, zCur, feedXY);
+        }
+        e.g1(sx, sy, zCur, feedXY);
+        // Expand outward through remaining stadium rings at zCur
+        for (let ri = 1; ri < slot.rings.length; ri++) {
+          const ring = slot.rings[ri];
+          const [rx0, ry0] = tx(ring[0][0], ring[0][1]);
+          e.g1(rx0, ry0, null, feedXY);
+          for (let i = 1; i < ring.length; i++) {
+            const [px, py] = tx(ring[i][0], ring[i][1]);
+            e.g1(px, py, null, feedXY);
+          }
+          e.g1(rx0, ry0, null, feedXY);
+        }
+        zPrev = zCur;
+        if (zPrev > -depth + PECK_DEPTH_EPSILON) {
+          e.g1(sx, sy, null, feedXY);
+        }
+      }
+      e.g1(mx, my, null, feedXY); // lead out off wall before retract
+      e.g0(null, null, cfg.travelZ);
+    }
+  }
+}
+
 export function emitOutlineMotion(e, outline, cfg, origin) {
   const tx = makeTransform(origin);
   const totalDepth = outlineTotalDepth(cfg);
@@ -422,8 +521,8 @@ export function isolationGcode(iso, cfg, origin, tool = null, meta = null) {
     { origin },
   );
   e.g0(null, null, cfg.safeZ);
-  emitToolChange(e, tool);
-  spindleOn(e, tool?.rpm ?? cfg.isolation.rpm);
+  emitToolChange(e, tool, cfg);
+  spindleOn(e, tool?.rpm ?? cfg.isolation.rpm, cfg);
   vacuumOn(e, cfg);
   emitIsolationMotion(e, iso, cfg, origin, { safeFirstApproach: true });
   footer(e, cfg);
@@ -440,8 +539,8 @@ export function clearingGcode(clearing, cfg, origin, tool = null, meta = null) {
     { origin },
   );
   e.g0(null, null, cfg.safeZ);
-  emitToolChange(e, tool);
-  spindleOn(e, tool?.rpm ?? cfg.clearing.rpm);
+  emitToolChange(e, tool, cfg);
+  spindleOn(e, tool?.rpm ?? cfg.clearing.rpm, cfg);
   vacuumOn(e, cfg);
   emitClearingMotion(e, clearing, cfg, origin, { safeFirstApproach: true });
   footer(e, cfg);
@@ -467,8 +566,8 @@ export function maskGcode(mask, cfg, origin, tool = null, meta = null) {
   // so the cut depth is repeatable (no fragile manual paper-zeroing).
   e.comment('Apply & cure the UV mask before running this step.');
   e.g0(null, null, cfg.safeZ);
-  emitToolChange(e, tool); // M5 + M6 Tn (pause, insert mask tool, auto length measure)
-  spindleOn(e, tool?.rpm ?? cfg.solderMask?.rpm ?? 6000);
+  emitToolChange(e, tool, cfg); // M5 + M6 Tn (pause, insert mask tool, auto length measure)
+  spindleOn(e, tool?.rpm ?? cfg.solderMask?.rpm ?? 6000, cfg);
   vacuumOn(e, cfg);
   emitMaskMotion(e, mask, cfg, origin, { safeFirstApproach: true });
   footer(e, cfg);
@@ -495,10 +594,22 @@ export function drillGcode(group, cfg, origin, tool = null, meta = null) {
     { origin },
   );
   e.g0(null, null, cfg.safeZ);
-  emitToolChange(e, tool);
-  spindleOn(e, tool?.rpm ?? (isMill ? (cfg.drill.millRpm ?? cfg.drill.rpm) : cfg.drill.rpm));
+  emitToolChange(e, tool, cfg);
+  spindleOn(e, tool?.rpm ?? (isMill ? (cfg.drill.millRpm ?? cfg.drill.rpm) : cfg.drill.rpm), cfg);
   vacuumOn(e, cfg);
   emitDrillMotion(e, group, cfg, origin);
+  footer(e, cfg);
+  return e.toString();
+}
+
+export function slotGcode(slotsGen, cfg, origin, tool = null) {
+  const e = new Emitter();
+  fileHeader(e, `routed slots (cutter ${slotsGen.cutterDiameter.toFixed(2)} mm, ${slotsGen.slots.length} slot(s))`);
+  e.g0(null, null, cfg.safeZ);
+  emitToolChange(e, tool, cfg);
+  spindleOn(e, tool?.rpm ?? cfg.slots?.rpm ?? 12000, cfg);
+  vacuumOn(e, cfg);
+  emitSlotMotion(e, slotsGen, cfg, origin);
   footer(e, cfg);
   return e.toString();
 }
@@ -513,8 +624,8 @@ export function dowelGcode(dowels, cfg, tool = null) {
   fileHeader(e, `alignment dowel pins ${dia.toFixed(2)} mm (${dowels.holes.length} holes, depth ${depth.toFixed(2)} mm)`);
   e.comment('Drill symmetric alignment holes through the blank into the wasteboard before flipping.');
   e.g0(null, null, cfg.safeZ);
-  emitToolChange(e, tool);
-  spindleOn(e, rpm);
+  emitToolChange(e, tool, cfg);
+  spindleOn(e, rpm, cfg);
   vacuumOn(e, cfg);
   const dowelCfg = { ...cfg, drill: { ...cfg.drill, peck, plungeFeed } };
   emitDrillMotion(e, { depth, holes: dowels.holes }, dowelCfg, { x: 0, y: 0 });
@@ -532,8 +643,8 @@ export function outlineGcode(outline, cfg, origin, tool = null, meta = null) {
     { origin },
   );
   e.g0(null, null, cfg.safeZ);
-  emitToolChange(e, tool);
-  spindleOn(e, tool?.rpm ?? cfg.outline.rpm);
+  emitToolChange(e, tool, cfg);
+  spindleOn(e, tool?.rpm ?? cfg.outline.rpm, cfg);
   vacuumOn(e, cfg);
   emitOutlineMotion(e, outline, cfg, origin);
   footer(e, cfg);
@@ -557,11 +668,10 @@ export function laserGcode(strokes, cfg, origin, meta = null) {
     { origin },
   );
   e.comment('Wear laser goggles. Laser focus plane is Z0 after M321 calibration.');
-  e.g0(null, null, cfg.safeZ);
-  e.raw('M321'); // enter laser mode (drops any tool, calibrates focus offset)
+  e.raw('M321'); // enter laser mode (raises Z, drops any tool, calibrates focus offset)
   // No spindle in laser mode — the vacuum still collects engraving fumes/dust
   // (own config switch: cfg.vacuum.laser, default on).
-  if (vacuumEnabled(cfg) && cfg.vacuum?.laser !== false) e.raw(VACUUM_ON_COMMAND);
+  if (vacuumEnabled(cfg) && cfg.vacuum?.laser !== false) vacuumOn(e, cfg);
   e.raw('G0 Z0'); // move to laser focus plane
   e.raw('M3'); // arm laser output for Smoothieware / Carvera Air
   const s = Math.max(0, Math.min(1, cfg.laser.power));
@@ -578,8 +688,9 @@ export function laserGcode(strokes, cfg, origin, meta = null) {
       e.raw('G1 S0'); // explicit laser blanking before next travel move
     }
   }
-  e.raw('M5'); // disable laser before exiting laser mode
+  e.raw(spindleStopCmd(cfg)); // disable laser before exiting laser mode
   e.raw('M322'); // exit laser mode
+  e.raw(spindleStopCmd(cfg)); // ensure output is off after exiting laser mode (matches Makera Studio)
   e.g0(null, null, cfg.safeZ);
   if (cfg.gcode?.parkG28) e.raw('G28');
   else e.g0(0, 0, null);
@@ -612,6 +723,7 @@ export function combinedGcode(steps, cfg, origin, meta = null) {
       diameter: s.kind === 'isolation' ? s.iso?.toolWidth
         : s.kind === 'clearing' ? s.clearing?.toolDiameter
         : s.kind === 'drill' ? s.group?.bitDiameter
+        : s.kind === 'slots' ? s.slots?.cutterDiameter
         : s.outline?.cutterDiameter,
     })),
     toolpaths: steps.map((s, i) => ({ number: i + 1, toolNumber: s.tool?.number ?? 0, name: s.title || s.kind })),
@@ -626,18 +738,19 @@ export function combinedGcode(steps, cfg, origin, meta = null) {
     const t = step.tool;
     const scfg = step.cfg || cfg;
     if (cfg.gcode?.makeraHeaders) e.raw(`;@MKR|TOOLPATH_START|toolpath_number=${i + 1}`);
-    e.raw('M5');
+    e.raw(spindleStopCmd(cfg));
     // Optional: switch the vacuum off while the machine waits at the change
     // position (hands near the spindle); back on with the next spindle start.
-    if (vacuumEnabled(cfg) && cfg.vacuum?.pauseToolChange) e.raw(VACUUM_OFF_COMMAND);
+    if (vacuumEnabled(cfg) && cfg.vacuum?.pauseToolChange) emitVacuumOff(e, cfg);
     e.comment(`--- ${step.title} · Tool T${t.number}${t.label ? ' (' + t.label + ')' : ''} ---`);
-    e.raw(`M6 T${t.number}`);
-    spindleOn(e, t.rpm);
+    e.raw(isMakeraDialect(cfg) ? `T${t.number} M6` : `M6 T${t.number}`);
+    spindleOn(e, t.rpm, cfg);
     vacuumOn(e, cfg);
     const motionOpts = { safeFirstApproach: true };
     if (step.kind === 'isolation') emitIsolationMotion(e, step.iso, scfg, origin, motionOpts);
     else if (step.kind === 'clearing') emitClearingMotion(e, step.clearing, scfg, origin, motionOpts);
     else if (step.kind === 'drill') emitDrillMotion(e, step.group, scfg, origin);
+    else if (step.kind === 'slots') emitSlotMotion(e, step.slots, scfg, origin);
     else if (step.kind === 'outline') emitOutlineMotion(e, step.outline, scfg, origin);
     e.g0(null, null, scfg.safeZ);
   }
