@@ -43,7 +43,13 @@ export function buildReport({ cfg, board, iso, drill, outline, checks, files, wa
   p('- Kupfer-Platine (FR4, ' + cfg.material.thickness + ' mm), etwas größer als das Board, plane Opferplatte, Klemmen/Klebeband');
   p('- ' + isoTool.replace(/\*\*/g, '') + ' (Isolation)');
   if (clearingOn) p('- ' + clearTool.replace(/\*\*/g, '') + ' (Kupfer-Clearing / Flächenabtrag)');
-  for (const g of drill.groups) p(`- Bohrer ${g.bitDiameter.toFixed(2)} mm (${g.holes.length}×)`);
+  for (const g of drill.groups) {
+    if (g.strategy === 'mill') {
+      p(`- Fräser ${g.bitDiameter.toFixed(2)} mm (Helix-Fräsbohren für ${g.holes.length} Löcher)`);
+    } else {
+      p(`- Bohrer ${g.bitDiameter.toFixed(2)} mm (${g.holes.length}×)`);
+    }
+  }
   if (outline.loops.length) p('- ' + outTool.replace(/\*\*/g, '') + ' (Außenkontur)');
   if (sm) {
     p('- UV-Lötstopplack + Roller + UV-Lampe (Makera PCB-Pack), Schleifblock, Isopropanol/Alkoholtücher');
@@ -102,11 +108,18 @@ export function buildReport({ cfg, board, iso, drill, outline, checks, files, wa
   }
 
   for (const g of drill.groups) {
-    const t = toolLabel(`drill:${g.bitDiameter.toFixed(2)}`, `Bohrer ${g.bitDiameter.toFixed(2)} mm`);
-    step(`Bohren ${g.bitDiameter.toFixed(2)} mm (${g.holes.length}×)`, [
-      `- ⏸ **Werkzeug wechseln:** ${t}. \`M6\` in der Datei misst die Länge automatisch.`,
-      `- Programm **${files.drill[g.tool] || '(Bohrdatei)'}** laden, starten. Peck ${cfg.drill.peck} mm, Tiefe ${g.depth.toFixed(2)} mm.`,
-    ]);
+    const t = toolLabel(`drill:${g.bitDiameter.toFixed(2)}`, g.strategy === 'mill' ? `Fräser ${g.bitDiameter.toFixed(2)} mm` : `Bohrer ${g.bitDiameter.toFixed(2)} mm`);
+    if (g.strategy === 'mill') {
+      step(`Helix-Fräsbohren ${g.bitDiameter.toFixed(2)} mm (${g.holes.length}×)`, [
+        `- ⏸ **Werkzeug wechseln:** ${t}. \`M6\` in der Datei misst die Länge automatisch.`,
+        `- Programm **${files.drill[g.tool] || '(Fräsbohrdatei)'}** laden, starten. Stepdown ${cfg.drill.millStepdown ?? 0.3} mm, Tiefe ${g.depth.toFixed(2)} mm.`,
+      ]);
+    } else {
+      step(`Bohren ${g.bitDiameter.toFixed(2)} mm (${g.holes.length}×)`, [
+        `- ⏸ **Werkzeug wechseln:** ${t}. \`M6\` in der Datei misst die Länge automatisch.`,
+        `- Programm **${files.drill[g.tool] || '(Bohrdatei)'}** laden, starten. Peck ${cfg.drill.peck} mm, Tiefe ${g.depth.toFixed(2)} mm.`,
+      ]);
+    }
   }
 
   if (outline.loops.length) {
@@ -143,7 +156,11 @@ export function buildReport({ cfg, board, iso, drill, outline, checks, files, wa
   }
   for (const g of drill.groups) {
     const opId = `drill:${g.bitDiameter.toFixed(2)}`;
-    p(`| Bohren ${g.bitDiameter.toFixed(2)} mm | ${stripBold(toolLabel(opId, '–'))} | ${g.depth.toFixed(2)} mm | – | ${effRpm(opId, cfg.drill.rpm)} |`);
+    if (g.strategy === 'mill') {
+      p(`| Fräsbohren ${g.bitDiameter.toFixed(2)} mm | ${stripBold(toolLabel(opId, '–'))} | ${g.depth.toFixed(2)} mm | ${cfg.drill.millFeedXY ?? 200} mm/min | ${effRpm(opId, cfg.drill.millRpm ?? cfg.drill.rpm)} |`);
+    } else {
+      p(`| Bohren ${g.bitDiameter.toFixed(2)} mm | ${stripBold(toolLabel(opId, '–'))} | ${g.depth.toFixed(2)} mm | – | ${effRpm(opId, cfg.drill.rpm)} |`);
+    }
   }
   if (outline.loops.length) {
     const margin = cfg.outline.throughMargin ?? cfg.drill.throughMargin ?? 0.2;

@@ -141,50 +141,76 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     return c;
   };
 
+  const drillGroupsSorted = drillGen.groups.slice().sort((a, b) => a.bitDiameter - b.bitDiameter);
+  const laserOn = cfg.laser?.enable && silkStrokes.length > 0;
+
+  // Rough machining-time estimates per operation (computed before G-code so
+  // optional Makera @MKR|TIME headers carry accurate durations).
+  const times = estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, silkStrokes, laserOn, cfg, withTool });
+
+  const makeMeta = (tool, name, type, diameter, timeSeconds) => ({
+    tools: tool?.number > 0 ? [{ number: tool.number, label: tool.label || `${type} ${diameter.toFixed(2)}mm`, type, diameter }] : [],
+    toolpaths: [{ number: 1, toolNumber: tool?.number ?? 0, name }],
+    timeSeconds: timeSeconds || 0,
+  });
+
   // --- G-code files ---
   const fileNames = { isolation: '1_isolation.nc', drill: {}, outline: null };
   const files = {};
-  files[fileNames.isolation] = isolationGcode(
-    iso,
-    withTool('isolation', 'isolation'),
-    gcodeOrigin,
-    resolveFileTool('isolation', cfg.isolation.rpm, DEFAULT_TOOL_NUMBER.isolation),
-  );
+  {
+    const isoTool = resolveFileTool('isolation', cfg.isolation.rpm, DEFAULT_TOOL_NUMBER.isolation);
+    files[fileNames.isolation] = isolationGcode(
+      iso,
+      withTool('isolation', 'isolation'),
+      gcodeOrigin,
+      isoTool,
+      makeMeta(isoTool, 'isolation', cfg.isolation.tool === 'endmill' ? 'endmill' : 'vbit', iso.toolWidth, times.byOp.isolation),
+    );
+  }
 
   if (cfg.clearing.enable && clearing.paths.length) {
     const name = '1b_clearing.nc';
     fileNames.clearing = name;
+    const clearTool = resolveFileTool('clearing', cfg.clearing.rpm, DEFAULT_TOOL_NUMBER.clearing);
     files[name] = clearingGcode(
       clearing,
       withTool('clearing', 'clearing'),
       gcodeOrigin,
-      resolveFileTool('clearing', cfg.clearing.rpm, DEFAULT_TOOL_NUMBER.clearing),
+      clearTool,
+      makeMeta(clearTool, 'clearing', 'endmill', clearing.toolDiameter, times.byOp.clearing),
     );
   }
 
   if (cfg.solderMask?.enable && (maskGen.paths.length || maskGen.plunges.length)) {
     const name = '1c_soldermask_removal.nc';
     fileNames.maskRemove = name;
+    const maskTool = resolveFileTool('maskRemove', cfg.solderMask.rpm, DEFAULT_TOOL_NUMBER.maskRemove);
     files[name] = maskGcode(
       maskGen,
       withTool('solderMask', 'maskRemove'),
       gcodeOrigin,
-      resolveFileTool('maskRemove', cfg.solderMask.rpm, DEFAULT_TOOL_NUMBER.maskRemove),
+      maskTool,
+      makeMeta(maskTool, 'soldermask_removal', 'vbit', maskGen.toolDiameter, times.byOp.maskRemove),
     );
   }
 
   let idx = 2;
   let drillFallback = DEFAULT_TOOL_NUMBER.drillBase;
-  const drillGroupsSorted = drillGen.groups.slice().sort((a, b) => a.bitDiameter - b.bitDiameter);
   for (const g of drillGroupsSorted) {
+    const isMill = g.strategy === 'mill';
     const opId = `drill:${g.bitDiameter.toFixed(2)}`;
-    const name = `${idx}_drill_${g.bitDiameter.toFixed(2)}mm.nc`;
+    const name = isMill
+      ? `${idx}_mill_holes_${g.bitDiameter.toFixed(2)}mm.nc`
+      : `${idx}_drill_${g.bitDiameter.toFixed(2)}mm.nc`;
+    const baseRpm = isMill ? (cfg.drill.millRpm ?? cfg.drill.rpm) : cfg.drill.rpm;
+    const dTool = resolveFileTool(opId, baseRpm, drillFallback++);
     fileNames.drill[g.tool] = name;
     files[name] = drillGcode(
       g,
       withTool('drill', opId),
       gcodeOrigin,
-      resolveFileTool(opId, cfg.drill.rpm, drillFallback++),
+      dTool,
+      makeMeta(dTool, isMill ? `mill_holes_${g.bitDiameter.toFixed(2)}mm` : `drill_${g.bitDiameter.toFixed(2)}mm`, isMill ? 'endmill' : 'drill', g.bitDiameter, times.byOp[opId]),
     );
     idx++;
   }
@@ -192,22 +218,28 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
   if (outlineGen.loops.length) {
     const name = `${idx}_outline.nc`;
     fileNames.outline = name;
+    const outTool = resolveFileTool('outline', cfg.outline.rpm, DEFAULT_TOOL_NUMBER.outline);
     files[name] = outlineGcode(
       outlineGen,
       withTool('outline', 'outline'),
       gcodeOrigin,
-      resolveFileTool('outline', cfg.outline.rpm, DEFAULT_TOOL_NUMBER.outline),
+      outTool,
+      makeMeta(outTool, 'outline', 'endmill', outlineGen.cutterDiameter, times.byOp.outline),
     );
     idx++;
   }
 
   // Optional laser silkscreen engraving (separate program: laser mode drops
   // the tool, so it is not part of the M6 combined job).
-  const laserOn = cfg.laser?.enable && silkStrokes.length > 0;
   if (laserOn) {
     const name = `${idx}_silkscreen_laser.nc`;
     fileNames.laser = name;
-    files[name] = laserGcode(silkStrokes, cfg, gcodeOrigin);
+    files[name] = laserGcode(
+      silkStrokes,
+      cfg,
+      gcodeOrigin,
+      makeMeta(null, 'silkscreen_laser', 'laser', LASER_SPOT_DIAMETER, times.byOp.laser),
+    );
     idx++;
   } else if (cfg.laser?.enable && !silkStrokes.length) {
     warnings.push('Laser aktiviert, aber keine Silkscreen-Geometrie vorhanden.');
@@ -248,10 +280,10 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
   }
   operations.push(...drillGroupsSorted.map((g) => ({
     id: `drill:${g.bitDiameter.toFixed(2)}`,
-    title: `Bohren ${g.bitDiameter.toFixed(2)} mm`,
-    toolType: 'drill',
+    title: g.strategy === 'mill' ? `Fräsbohren ${g.bitDiameter.toFixed(2)} mm` : `Bohren ${g.bitDiameter.toFixed(2)} mm`,
+    toolType: g.strategy === 'mill' ? 'endmill' : 'drill',
     diameter: g.bitDiameter,
-    rpm: cfg.drill.rpm,
+    rpm: g.strategy === 'mill' ? (cfg.drill.millRpm ?? cfg.drill.rpm) : cfg.drill.rpm,
   })));
   if (outlineGen.loops.length) {
     operations.push({
@@ -294,20 +326,34 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
   }
   for (const g of drillGroupsSorted) {
     const opId = `drill:${g.bitDiameter.toFixed(2)}`;
-    const t = resolveTool(opId, cfg.drill.rpm);
-    if (t) steps.push({ kind: 'drill', title: `Bohren ${g.bitDiameter.toFixed(2)} mm`, group: g, tool: t, cfg: withTool('drill', opId) });
+    const baseRpm = g.strategy === 'mill' ? (cfg.drill.millRpm ?? cfg.drill.rpm) : cfg.drill.rpm;
+    const t = resolveTool(opId, baseRpm);
+    if (t) {
+      const title = g.strategy === 'mill' ? `Fräsbohren ${g.bitDiameter.toFixed(2)} mm` : `Bohren ${g.bitDiameter.toFixed(2)} mm`;
+      steps.push({ kind: 'drill', title, group: g, tool: t, cfg: withTool('drill', opId) });
+    }
   }
   if (outlineGen.loops.length) {
     const t = resolveTool('outline', cfg.outline.rpm);
     if (t) steps.push({ kind: 'outline', title: 'Außenkontur', outline: outlineGen, tool: t, cfg: withTool('outline', 'outline') });
   }
   if (combinedOk && steps.length === spindleOps.length) {
-    files['0_full_job.nc'] = combinedGcode(steps, cfg, gcodeOrigin);
+    const combinedSeconds = spindleOps.reduce((sum, op) => sum + (times.byOp[op.id] || 0), 0);
+    files['0_full_job.nc'] = combinedGcode(steps, cfg, gcodeOrigin, {
+      tools: steps.map((s) => ({
+        number: s.tool.number,
+        label: s.tool.label || s.title,
+        type: s.kind === 'drill' ? (s.group?.strategy === 'mill' ? 'endmill' : 'drill') : (s.kind === 'isolation' ? (cfg.isolation.tool === 'endmill' ? 'endmill' : 'vbit') : 'endmill'),
+        diameter: s.kind === 'isolation' ? s.iso?.toolWidth
+          : s.kind === 'clearing' ? s.clearing?.toolDiameter
+          : s.kind === 'drill' ? s.group?.bitDiameter
+          : s.outline?.cutterDiameter,
+      })),
+      toolpaths: steps.map((s, i) => ({ number: i + 1, toolNumber: s.tool.number, name: s.title })),
+      timeSeconds: combinedSeconds,
+    });
     fileNames.combined = '0_full_job.nc';
   }
-
-  // Rough machining-time estimates per operation (for the live fabrication view).
-  const times = estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, silkStrokes, laserOn, cfg, withTool });
 
   const checks = runChecks({
     copperPolys,
@@ -397,12 +443,48 @@ function estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, 
     for (const r of maskGen.paths) L += ringLen(r);
     byOp.maskRemove = passes * ((L / Math.max(1, c.feedXY)) * 60 + maskGen.paths.length * 0.5 + (maskGen.plunges || []).length * 1);
   }
-  // drilling
+  // drilling / helical hole milling
   for (const g of drillGroupsSorted) {
-    const c = withTool('drill', `drill:${g.bitDiameter.toFixed(2)}`).drill;
+    const opId = `drill:${g.bitDiameter.toFixed(2)}`;
+    const c = withTool('drill', opId).drill;
+    if (g.strategy === 'mill') {
+      const stepdown = Math.max(0.05, Number(c.millStepdown) || 0.3);
+      const feedXY = Math.max(10, Number(c.millFeedXY) || 200);
+      const maxStepover = Math.max(0.05, g.bitDiameter * 0.45);
+      const slices = Math.max(1, Math.ceil(g.depth / stepdown));
+      let total = 0;
+      for (let i = 0; i < g.holes.length; i++) {
+        const targetDia = g.holeDiameters?.[i] ?? g.nominalDiameter;
+        const orbitR = (targetDia - g.bitDiameter) / 2;
+        if (orbitR <= 1e-4) {
+          const pecks = Math.max(1, Math.ceil(g.depth / Math.max(0.05, c.peck)));
+          total += 2 + pecks * ((g.depth / Math.max(1, c.plungeFeed)) * 60);
+          continue;
+        }
+        let ringSum = 0;
+        let ringCount = 0;
+        if (orbitR <= maxStepover) {
+          ringSum = 2 * Math.PI * orbitR * (slices + 1);
+          ringCount = 1;
+        } else {
+          let r = maxStepover;
+          while (r < orbitR - 1e-4) {
+            ringSum += 2 * Math.PI * r;
+            ringCount++;
+            r += maxStepover;
+          }
+          ringSum += 2 * Math.PI * orbitR;
+          ringCount++;
+          ringSum *= slices;
+        }
+        total += 2 + (ringSum / feedXY) * 60 + ringCount * 0.1;
+      }
+      byOp[opId] = total;
+      continue;
+    }
     const pecks = Math.max(1, Math.ceil(g.depth / Math.max(0.05, c.peck)));
     const perHole = 2 + pecks * ((g.depth / Math.max(1, c.plungeFeed)) * 60);
-    byOp[`drill:${g.bitDiameter.toFixed(2)}`] = g.holes.length * perHole;
+    byOp[opId] = g.holes.length * perHole;
   }
   // outline
   if (outlineGen.loops.length) {
@@ -434,9 +516,10 @@ function buildPreview({ origin, board, copperPolys, silkPolys, iso, drillGen, ou
   const maskPlungeDots = (maskPlunges || []).map(([x, y]) => { const [px, py] = tx(x, y); return { x: px, y: py, d: maskToolDiameter || 0.3 }; });
   const drills = [];
   for (const g of drillGen.groups) {
-    for (const [x, y] of g.holes) {
+    for (let i = 0; i < g.holes.length; i++) {
+      const [x, y] = g.holes[i];
       const [px, py] = tx(x, y);
-      drills.push({ x: px, y: py, d: g.bitDiameter });
+      drills.push({ x: px, y: py, d: g.holeDiameters?.[i] ?? g.bitDiameter });
     }
   }
   const outline = outlineGen.loops.map((loop) => ({
