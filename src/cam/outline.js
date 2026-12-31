@@ -40,7 +40,8 @@ export function generateOutline(strokes, cfg) {
       rings = offsetClosed([loop], effectiveDelta);
     }
     for (const ring of rings) {
-      const pts = densifyAndTab(ring, true, cfg.outline);
+      const loopCfg = isOuter ? cfg.outline : { ...cfg.outline, tabs: 0 };
+      const pts = densifyAndTab(ring, true, loopCfg);
       loops.push({ pts, closed: true, area });
     }
   }
