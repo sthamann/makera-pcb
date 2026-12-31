@@ -34,6 +34,9 @@ function coord(x, y, z) {
 }
 
 function makeTransform(origin) {
+  if (origin && origin.mirrorX != null) {
+    return (x, y) => [origin.mirrorX - (x - origin.x), y - origin.y];
+  }
   return (x, y) => [x - origin.x, y - origin.y];
 }
 
@@ -77,11 +80,14 @@ function emitMakeraHeader(e, cfg, meta = null) {
   e.raw(';@MKR|END');
 }
 
-function fileHeader(e, title, cfg = null, meta = null, { emitToolpathStart = true } = {}) {
+function fileHeader(e, title, cfg = null, meta = null, { emitToolpathStart = true, origin = null } = {}) {
   emitMakeraHeader(e, cfg || {}, meta);
   e.comment(`makera-pcb :: ${title}`);
   e.comment(`generated ${new Date().toISOString()}`);
   e.comment('units: mm | absolute | work origin: bottom-left corner of board');
+  if (origin && origin.mirrorX != null) {
+    e.comment(`mirrored in X for bottom copper (B.Cu) flip around X = ${fmt(origin.mirrorX / 2)} mm`);
+  }
   preamble(e);
   if (cfg?.gcode?.makeraHeaders && emitToolpathStart) {
     e.raw(';@MKR|TOOLPATH_START|toolpath_number=1');
@@ -413,6 +419,7 @@ export function isolationGcode(iso, cfg, origin, tool = null, meta = null) {
     `isolation (${iso.passes.length} pass, tool width ${iso.toolWidth.toFixed(3)} mm)`,
     cfg,
     singleToolMeta(tool, 'isolation', cfg.isolation.tool === 'endmill' ? 'endmill' : 'vbit', iso.toolWidth, meta),
+    { origin },
   );
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool);
@@ -430,6 +437,7 @@ export function clearingGcode(clearing, cfg, origin, tool = null, meta = null) {
     `copper clearing (corn bit ${clearing.toolDiameter.toFixed(2)} mm, ${clearing.paths.length} rings)`,
     cfg,
     singleToolMeta(tool, 'clearing', 'endmill', clearing.toolDiameter, meta),
+    { origin },
   );
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool);
@@ -449,6 +457,7 @@ export function maskGcode(mask, cfg, origin, tool = null, meta = null) {
     `solder-mask removal (${mask.toolDiameter.toFixed(2)} mm mask tool, ${n} pads, ${passes}× pass)`,
     cfg,
     singleToolMeta(tool, 'soldermask_removal', 'vbit', mask.toolDiameter, meta),
+    { origin },
   );
   // Mirrors Makera's own LED example (CopperCAM "PCB-UV-MASK(PART2)"): the UV
   // solder-mask bit is loaded via a normal M6 tool change WITH automatic tool-
@@ -483,12 +492,32 @@ export function drillGcode(group, cfg, origin, tool = null, meta = null) {
       group.bitDiameter,
       meta,
     ),
+    { origin },
   );
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool);
   spindleOn(e, tool?.rpm ?? (isMill ? (cfg.drill.millRpm ?? cfg.drill.rpm) : cfg.drill.rpm));
   vacuumOn(e, cfg);
   emitDrillMotion(e, group, cfg, origin);
+  footer(e, cfg);
+  return e.toString();
+}
+
+export function dowelGcode(dowels, cfg, tool = null) {
+  const e = new Emitter();
+  const dia = Number(dowels.diameter ?? cfg.dowels?.diameter ?? 2.0);
+  const depth = Number(dowels.depth ?? cfg.dowels?.depth ?? 8.0);
+  const peck = Math.max(0.05, Number(dowels.peck ?? cfg.dowels?.peck ?? 1.0));
+  const plungeFeed = Math.max(10, Number(dowels.plungeFeed ?? cfg.dowels?.plungeFeed ?? 200));
+  const rpm = tool?.rpm ?? Number(dowels.rpm ?? cfg.dowels?.rpm ?? 10000);
+  fileHeader(e, `alignment dowel pins ${dia.toFixed(2)} mm (${dowels.holes.length} holes, depth ${depth.toFixed(2)} mm)`);
+  e.comment('Drill symmetric alignment holes through the blank into the wasteboard before flipping.');
+  e.g0(null, null, cfg.safeZ);
+  emitToolChange(e, tool);
+  spindleOn(e, rpm);
+  vacuumOn(e, cfg);
+  const dowelCfg = { ...cfg, drill: { ...cfg.drill, peck, plungeFeed } };
+  emitDrillMotion(e, { depth, holes: dowels.holes }, dowelCfg, { x: 0, y: 0 });
   footer(e, cfg);
   return e.toString();
 }
@@ -500,6 +529,7 @@ export function outlineGcode(outline, cfg, origin, tool = null, meta = null) {
     `outline (cutter ${outline.cutterDiameter.toFixed(2)} mm, ${cfg.outline.tabs} tabs)`,
     cfg,
     singleToolMeta(tool, 'outline', 'endmill', outline.cutterDiameter, meta),
+    { origin },
   );
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool);
@@ -524,6 +554,7 @@ export function laserGcode(strokes, cfg, origin, meta = null) {
     `silkscreen laser (${strokes.length} paths, ${cfg.laser.passes} pass)`,
     cfg,
     meta || { tools: [], toolpaths: [{ number: 1, toolNumber: 0, name: 'silkscreen_laser' }], timeSeconds: 0 },
+    { origin },
   );
   e.comment('Wear laser goggles. Laser focus plane is Z0 after M321 calibration.');
   e.g0(null, null, cfg.safeZ);
@@ -586,7 +617,7 @@ export function combinedGcode(steps, cfg, origin, meta = null) {
     toolpaths: steps.map((s, i) => ({ number: i + 1, toolNumber: s.tool?.number ?? 0, name: s.title || s.kind })),
     timeSeconds: 0,
   };
-  fileHeader(e, 'full job (isolation → drill → outline, M6 tool changes)', cfg, combinedMeta, { emitToolpathStart: false });
+  fileHeader(e, 'full job (isolation → drill → outline, M6 tool changes)', cfg, combinedMeta, { emitToolpathStart: false, origin });
   e.comment('Each M6 pauses for the tool and runs auto tool-length measurement.');
   e.g0(null, null, cfg.safeZ);
 

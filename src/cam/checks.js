@@ -26,7 +26,7 @@ export function estimateMinCopperGap(copperPolys, maxCheck = 1.5) {
   return { gap: 2 * hi, islands: initial };
 }
 
-export function runChecks({ copperPolys, drill, outline, cfg, boardBounds }) {
+export function runChecks({ copperPolys, drill, outline, cfg, boardBounds, placement = null, dowels = null }) {
   const messages = [];
   const add = (level, text) => messages.push({ level, text });
 
@@ -83,8 +83,37 @@ export function runChecks({ copperPolys, drill, outline, cfg, boardBounds }) {
       if (stock.sides === 'double') {
         add(
           'warn',
-          'Doppelseitiger Rohling gewählt — makera-pcb fräst nur F.Cu (einseitig, kein Spiegeln von B.Cu).',
+          cfg.stock?.copperSide === 'bottom'
+            ? 'Doppelseitiger Rohling gewählt — makera-pcb fräst einseitig (aktuell B.Cu gespiegelt).'
+            : 'Doppelseitiger Rohling gewählt — makera-pcb fräst nur eine Kupferlage pro Lauf.',
         );
+      }
+      if (dowels && dowels.holes?.length) {
+        const px = placement ? placement.x : Math.max(0, Number(cfg.placement?.offsetX) || 0);
+        const py = placement ? placement.y : Math.max(0, Number(cfg.placement?.offsetY) || 0);
+        const r = (dowels.diameter || 2.0) / 2;
+        const mirrorMode = stock.mirrorAxis === 'stock' ? 'stock'
+          : stock.mirrorAxis === 'board' ? 'board'
+          : 'stock';
+        const axis2X = mirrorMode === 'stock' ? stock.sizeX : (2 * px + w);
+        const botMinX = axis2X - (px + w);
+        const botMaxX = axis2X - px;
+        if (botMinX < 0 || botMaxX > stock.sizeX) {
+          add(
+            'warn',
+            `Gespiegeltes Board (${botMinX.toFixed(1)}..${botMaxX.toFixed(1)} mm) ragt über den Rohling (0..${stock.sizeX} mm) hinaus.`,
+          );
+        }
+        const overlaps = (minX, maxX, minY, maxY, hx, hy) =>
+          hx + r >= minX && hx - r <= maxX && hy + r >= minY && hy - r <= maxY;
+        for (const [hx, hy] of dowels.holes) {
+          if (overlaps(px, px + w, py, py + h, hx, hy) || overlaps(botMinX, botMaxX, py, py + h, hx, hy)) {
+            add(
+              'warn',
+              `Passstift bei (${hx.toFixed(1)}, ${hy.toFixed(1)}) mm überlappt mit der Platinenkontur — placement.offsetX/Y erhöhen.`,
+            );
+          }
+        }
       }
     } else {
       add('ok', `Board ≈ ${w.toFixed(2)} × ${h.toFixed(2)} mm. Rohling muss größer sein (Spannrand einplanen).`);

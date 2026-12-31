@@ -8,7 +8,7 @@ import { generateClearing } from './cam/clearing.js';
 import { generateMaskRemoval } from './cam/mask.js';
 import { generateDrill } from './cam/drill.js';
 import { generateOutline } from './cam/outline.js';
-import { isolationGcode, clearingGcode, maskGcode, drillGcode, outlineGcode, combinedGcode, laserGcode } from './cam/gcode.js';
+import { isolationGcode, clearingGcode, maskGcode, drillGcode, dowelGcode, outlineGcode, combinedGcode, laserGcode } from './cam/gcode.js';
 import { runChecks } from './cam/checks.js';
 import { buildReport } from './report.js';
 import {
@@ -17,11 +17,11 @@ import {
 } from './config.js';
 import { boundingBox } from './geometry/clipper.js';
 
-export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
+export function runPipeline({ copper, edge, drill, silk, bottomSilk, config = {} } = {}) {
   const cfg = mergeConfig(defaultConfig, config);
   const warnings = [];
 
-  if (!copper) throw new Error('No copper layer (F.Cu) provided.');
+  if (!copper) throw new Error('No copper layer (F.Cu / B.Cu) provided.');
 
   const copperParsed = parseGerber(copper);
   warnings.push(...copperParsed.warnings.map((w) => `[copper] ${w}`));
@@ -40,6 +40,20 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
       for (const r of silkParsed.regions) silkStrokes.push([...r.ring, r.ring[0]]);
     } catch (err) {
       warnings.push(`[silk] ${err.message}`);
+    }
+  }
+
+  let bottomSilkPolys = [];
+  let bottomSilkStrokes = [];
+  if (bottomSilk) {
+    try {
+      const bSilkParsed = parseGerber(bottomSilk);
+      warnings.push(...bSilkParsed.warnings.map((w) => `[bottomSilk] ${w}`));
+      bottomSilkPolys = toFilledPolygons(bSilkParsed);
+      bottomSilkStrokes = bSilkParsed.strokes.map((s) => s.points);
+      for (const r of bSilkParsed.regions) bottomSilkStrokes.push([...r.ring, r.ring[0]]);
+    } catch (err) {
+      warnings.push(`[bottomSilk] ${err.message}`);
     }
   }
 
@@ -79,6 +93,37 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
   };
   const gcodeOrigin = { x: origin.x - placement.x, y: origin.y - placement.y };
 
+  // Single-sided B.Cu flip & symmetric alignment dowels.
+  const isBottomCopper = cfg.stock?.copperSide === 'bottom';
+  const dowelsEnabled = !!cfg.dowels?.enable;
+  const mirrorMode = cfg.stock?.mirrorAxis === 'stock' ? 'stock'
+    : cfg.stock?.mirrorAxis === 'board' ? 'board'
+    : (dowelsEnabled ? 'stock' : 'board');
+  const axis2X = mirrorMode === 'stock'
+    ? (Number(cfg.stock?.sizeX) || board.width + 2 * placement.x)
+    : (2 * placement.x + board.width);
+  const topOrigin = gcodeOrigin;
+  const bottomOrigin = { x: gcodeOrigin.x, y: gcodeOrigin.y, mirrorX: axis2X };
+  const copperOrigin = isBottomCopper ? bottomOrigin : topOrigin;
+
+  let dowelsInfo = null;
+  if (dowelsEnabled) {
+    const stockX = Number(cfg.stock?.sizeX) || 150;
+    const insetX = Math.max(0, Number(cfg.dowels?.insetX ?? 5.0));
+    const insetY = Math.max(0, Number(cfg.dowels?.insetY ?? 5.0));
+    dowelsInfo = {
+      diameter: Number(cfg.dowels?.diameter ?? 2.0),
+      depth: Number(cfg.dowels?.depth ?? 8.0),
+      peck: Math.max(0.05, Number(cfg.dowels?.peck ?? 1.0)),
+      plungeFeed: Math.max(10, Number(cfg.dowels?.plungeFeed ?? 200)),
+      rpm: Number(cfg.dowels?.rpm ?? 10000),
+      holes: [
+        [insetX, insetY],
+        [stockX - insetX, insetY],
+      ],
+    };
+  }
+
   const iso = generateIsolation(copperPolys, cfg.isolation);
 
   // Optional copper-area clearing (background pour removal). Mills away the
@@ -88,12 +133,17 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     clearing = generateClearing(copperPolys, boardBounds, cfg, isolationToolWidth(cfg.isolation));
   }
 
-  let drillResult = { drills: [] };
+  const drillList = Array.isArray(drill) ? drill.filter(Boolean) : (drill ? [drill] : []);
+  let allDrills = [];
   let drillGen = { groups: [], warnings: [] };
-  if (drill) {
-    drillResult = parseExcellon(drill);
-    warnings.push(...drillResult.warnings.map((w) => `[drill] ${w}`));
-    drillGen = generateDrill(drillResult.drills, cfg);
+  if (drillList.length) {
+    drillList.forEach((drillText, i) => {
+      const parsed = parseExcellon(drillText);
+      const tag = drillList.length > 1 ? `[drill ${i + 1}]` : '[drill]';
+      warnings.push(...parsed.warnings.map((w) => `${tag} ${w}`));
+      allDrills.push(...parsed.drills);
+    });
+    drillGen = generateDrill(allDrills, cfg);
   } else {
     warnings.push('No drill file provided — drilling step skipped.');
   }
@@ -143,10 +193,11 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
 
   const drillGroupsSorted = drillGen.groups.slice().sort((a, b) => a.bitDiameter - b.bitDiameter);
   const laserOn = cfg.laser?.enable && silkStrokes.length > 0;
+  const bottomLaserOn = cfg.laser?.enable && bottomSilkStrokes.length > 0;
 
   // Rough machining-time estimates per operation (computed before G-code so
   // optional Makera @MKR|TIME headers carry accurate durations).
-  const times = estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, silkStrokes, laserOn, cfg, withTool });
+  const times = estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, silkStrokes, bottomSilkStrokes, laserOn, bottomLaserOn, dowelsInfo, cfg, withTool });
 
   const makeMeta = (tool, name, type, diameter, timeSeconds) => ({
     tools: tool?.number > 0 ? [{ number: tool.number, label: tool.label || `${type} ${diameter.toFixed(2)}mm`, type, diameter }] : [],
@@ -157,12 +208,21 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
   // --- G-code files ---
   const fileNames = { isolation: '1_isolation.nc', drill: {}, outline: null };
   const files = {};
+  if (dowelsInfo) {
+    const name = '0_dowel_pins.nc';
+    fileNames.dowels = name;
+    files[name] = dowelGcode(
+      dowelsInfo,
+      cfg,
+      resolveFileTool('dowels', dowelsInfo.rpm, DEFAULT_TOOL_NUMBER.dowel),
+    );
+  }
   {
     const isoTool = resolveFileTool('isolation', cfg.isolation.rpm, DEFAULT_TOOL_NUMBER.isolation);
     files[fileNames.isolation] = isolationGcode(
       iso,
       withTool('isolation', 'isolation'),
-      gcodeOrigin,
+      copperOrigin,
       isoTool,
       makeMeta(isoTool, 'isolation', cfg.isolation.tool === 'endmill' ? 'endmill' : 'vbit', iso.toolWidth, times.byOp.isolation),
     );
@@ -175,7 +235,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     files[name] = clearingGcode(
       clearing,
       withTool('clearing', 'clearing'),
-      gcodeOrigin,
+      copperOrigin,
       clearTool,
       makeMeta(clearTool, 'clearing', 'endmill', clearing.toolDiameter, times.byOp.clearing),
     );
@@ -188,7 +248,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     files[name] = maskGcode(
       maskGen,
       withTool('solderMask', 'maskRemove'),
-      gcodeOrigin,
+      copperOrigin,
       maskTool,
       makeMeta(maskTool, 'soldermask_removal', 'vbit', maskGen.toolDiameter, times.byOp.maskRemove),
     );
@@ -208,7 +268,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     files[name] = drillGcode(
       g,
       withTool('drill', opId),
-      gcodeOrigin,
+      copperOrigin,
       dTool,
       makeMeta(dTool, isMill ? `mill_holes_${g.bitDiameter.toFixed(2)}mm` : `drill_${g.bitDiameter.toFixed(2)}mm`, isMill ? 'endmill' : 'drill', g.bitDiameter, times.byOp[opId]),
     );
@@ -222,7 +282,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     files[name] = outlineGcode(
       outlineGen,
       withTool('outline', 'outline'),
-      gcodeOrigin,
+      copperOrigin,
       outTool,
       makeMeta(outTool, 'outline', 'endmill', outlineGen.cutterDiameter, times.byOp.outline),
     );
@@ -237,11 +297,18 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     files[name] = laserGcode(
       silkStrokes,
       cfg,
-      gcodeOrigin,
+      topOrigin,
       makeMeta(null, 'silkscreen_laser', 'laser', LASER_SPOT_DIAMETER, times.byOp.laser),
     );
     idx++;
-  } else if (cfg.laser?.enable && !silkStrokes.length) {
+  }
+  if (bottomLaserOn) {
+    const name = `${idx}_bottom_silkscreen_laser.nc`;
+    fileNames.bottomLaser = name;
+    files[name] = laserGcode(bottomSilkStrokes, cfg, bottomOrigin);
+    idx++;
+  }
+  if (cfg.laser?.enable && !silkStrokes.length && !bottomSilkStrokes.length) {
     warnings.push('Laser aktiviert, aber keine Silkscreen-Geometrie vorhanden.');
   }
 
@@ -250,15 +317,24 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
   // isolation → clearing → solder-mask removal → drills → outline → laser.
   // `separate: true` marks steps that run OUTSIDE the combined M6 spindle job
   // (laser mode drops the tool; mask removal is a guided manual step).
-  const operations = [
-    {
-      id: 'isolation',
-      title: 'Isolation',
-      toolType: cfg.isolation.tool === 'endmill' ? 'endmill' : 'vbit',
-      diameter: isolationToolWidth(cfg.isolation),
-      rpm: cfg.isolation.rpm,
-    },
-  ];
+  const operations = [];
+  if (dowelsInfo) {
+    operations.push({
+      id: 'dowels',
+      title: `Passstifte ${dowelsInfo.diameter.toFixed(2)} mm`,
+      toolType: 'drill',
+      diameter: dowelsInfo.diameter,
+      rpm: dowelsInfo.rpm,
+      separate: true, // run on the top face before flipping the blank
+    });
+  }
+  operations.push({
+    id: 'isolation',
+    title: 'Isolation',
+    toolType: cfg.isolation.tool === 'endmill' ? 'endmill' : 'vbit',
+    diameter: isolationToolWidth(cfg.isolation),
+    rpm: cfg.isolation.rpm,
+  });
   if (cfg.clearing.enable && clearing.paths.length) {
     operations.push({
       id: 'clearing',
@@ -304,6 +380,16 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
       separate: true, // own program (M321/M322) — laser mode drops the tool
     });
   }
+  if (bottomLaserOn) {
+    operations.push({
+      id: 'bottomLaser',
+      title: 'Laser-Silkscreen (Unterseite)',
+      toolType: 'laser',
+      diameter: LASER_SPOT_DIAMETER,
+      rpm: 0,
+      separate: true,
+    });
+  }
 
   // Combined single program with M6 tool changes (if the caller assigned
   // tools). Only SPINDLE operations belong in it — laser (M321 drops the tool)
@@ -339,7 +425,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
   }
   if (combinedOk && steps.length === spindleOps.length) {
     const combinedSeconds = spindleOps.reduce((sum, op) => sum + (times.byOp[op.id] || 0), 0);
-    files['0_full_job.nc'] = combinedGcode(steps, cfg, gcodeOrigin, {
+    files['0_full_job.nc'] = combinedGcode(steps, cfg, copperOrigin, {
       tools: steps.map((s) => ({
         number: s.tool.number,
         label: s.tool.label || s.title,
@@ -361,6 +447,8 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     outline: outlineGen,
     cfg,
     boardBounds,
+    placement,
+    dowels: dowelsInfo,
   });
 
   const report = buildReport({
@@ -376,14 +464,19 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
     tools,
     toolForOp,
     laserOn,
+    bottomLaserOn,
+    dowels: dowelsInfo,
+    mirrorAxis: isBottomCopper ? axis2X / 2 : null,
     clearingOn: cfg.clearing.enable && clearing.paths.length > 0,
-    silkPresent: silkStrokes.length > 0,
+    silkPresent: silkStrokes.length > 0 || bottomSilkStrokes.length > 0,
     placement,
   });
 
   const preview = buildPreview({
-    origin, board, copperPolys, silkPolys, iso, drillGen, outlineGen, cfg,
+    origin, board, copperPolys, silkPolys, bottomSilkPolys, iso, drillGen, outlineGen, cfg,
     laserStrokes: laserOn ? silkStrokes : [],
+    bottomLaserStrokes: bottomLaserOn ? bottomSilkStrokes : [],
+    dowels: dowelsInfo,
     clearingPaths: cfg.clearing.enable ? clearing.paths : [],
     maskPaths: cfg.solderMask?.enable ? maskGen.paths : [],
     maskPlunges: cfg.solderMask?.enable ? maskGen.plunges : [],
@@ -414,7 +507,7 @@ export function runPipeline({ copper, edge, drill, silk, config = {} } = {}) {
 }
 
 // Rough time model: cutting distance / feed + per-feature plunge/travel overhead.
-function estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, silkStrokes, laserOn, cfg, withTool }) {
+function estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, silkStrokes, bottomSilkStrokes, laserOn, bottomLaserOn, dowelsInfo, cfg, withTool }) {
   const segLen = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
   const ringLen = (r) => { let L = 0; for (let i = 1; i < r.length; i++) L += segLen(r[i - 1], r[i]); if (r.length > 1) L += segLen(r[r.length - 1], r[0]); return L; };
   const byOp = {};
@@ -495,21 +588,33 @@ function estimateTimes({ iso, clearing, maskGen, drillGroupsSorted, outlineGen, 
     for (const loop of outlineGen.loops) { for (let i = 1; i < loop.pts.length; i++) L += Math.hypot(loop.pts[i].x - loop.pts[i - 1].x, loop.pts[i].y - loop.pts[i - 1].y); }
     byOp.outline = (L * passes / Math.max(1, c.feedXY)) * 60 + outlineGen.loops.length * passes * 2;
   }
+  // dowels
+  if (dowelsInfo) {
+    const pecks = Math.max(1, Math.ceil(dowelsInfo.depth / Math.max(0.05, dowelsInfo.peck)));
+    byOp.dowels = dowelsInfo.holes.length * (2 + pecks * ((dowelsInfo.depth / Math.max(1, dowelsInfo.plungeFeed)) * 60));
+  }
   // laser
   if (laserOn) {
     let L = 0;
     for (const line of silkStrokes) for (let i = 1; i < line.length; i++) L += segLen(line[i - 1], line[i]);
     byOp.laser = (L * Math.max(1, cfg.laser.passes) / Math.max(1, cfg.laser.feedXY)) * 60;
   }
+  if (bottomLaserOn) {
+    let L = 0;
+    for (const line of bottomSilkStrokes) for (let i = 1; i < line.length; i++) L += segLen(line[i - 1], line[i]);
+    byOp.bottomLaser = (L * Math.max(1, cfg.laser.passes) / Math.max(1, cfg.laser.feedXY)) * 60;
+  }
   const total = Object.values(byOp).reduce((a, b) => a + b, 0);
   return { byOp, total };
 }
 
-function buildPreview({ origin, board, copperPolys, silkPolys, iso, drillGen, outlineGen, cfg, laserStrokes, clearingPaths, maskPaths, maskPlunges, maskToolDiameter }) {
+function buildPreview({ origin, board, copperPolys, silkPolys, bottomSilkPolys, iso, drillGen, outlineGen, cfg, laserStrokes, bottomLaserStrokes, dowels, clearingPaths, maskPaths, maskPlunges, maskToolDiameter }) {
   const tx = (x, y) => [round(x - origin.x), round(y - origin.y)];
   const copper = copperPolys.map((ring) => ring.map(([x, y]) => tx(x, y)));
   const silk = (silkPolys || []).map((ring) => ring.map(([x, y]) => tx(x, y)));
+  const bottomSilk = (bottomSilkPolys || []).map((ring) => ring.map(([x, y]) => tx(x, y)));
   const laser = (laserStrokes || []).map((line) => line.map(([x, y]) => tx(x, y)));
+  const bottomLaser = (bottomLaserStrokes || []).map((line) => line.map(([x, y]) => tx(x, y)));
   const isolation = iso.passes.map((pass) => pass.rings.map((ring) => ring.map(([x, y]) => tx(x, y))));
   const clearing = (clearingPaths || []).map((ring) => ring.map(([x, y]) => tx(x, y)));
   const maskRemoval = (maskPaths || []).map((ring) => ring.map(([x, y]) => tx(x, y)));
@@ -529,7 +634,23 @@ function buildPreview({ origin, board, copperPolys, silkPolys, iso, drillGen, ou
       return { x, y, tab: !!p.tab };
     }),
   }));
-  return { board, thickness: cfg.material.thickness, copper, silk, laser, isolation, clearing, maskRemoval, maskPlunges: maskPlungeDots, drills, outline };
+  return {
+    board,
+    thickness: cfg.material.thickness,
+    copperSide: cfg.stock?.copperSide || 'top',
+    copper,
+    silk,
+    bottomSilk,
+    laser,
+    bottomLaser,
+    dowels: dowels ? dowels.holes.map(([x, y]) => ({ x, y, d: dowels.diameter })) : [],
+    isolation,
+    clearing,
+    maskRemoval,
+    maskPlunges: maskPlungeDots,
+    drills,
+    outline,
+  };
 }
 
 function round(v) {
