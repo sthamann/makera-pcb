@@ -2,6 +2,9 @@
 // the core 2D workflow never depends on it.
 
 import { t, applyI18n, getLang, setLang } from './i18n.js';
+import { detectFileRole, sortDrillFiles, normalizeJobFiles, jobInput } from './job-files.js';
+import { buildFabricationSteps, placementForSide } from './fabrication-steps.js';
+import { requiresExactTool, toolFitsOperation, validToolAssignments } from './tool-assignment.js';
 import {
   ANCHOR1_OFFSET,
   gotoWorkXYCommands,
@@ -126,7 +129,7 @@ const OP_TOOL_PREFER = {
 };
 
 function pickToolForOp(op) {
-  const candidates = state.tools.filter((t) => t.type === op.toolType);
+  const candidates = state.tools.filter((t) => toolFitsOperation(t, op));
   if (!candidates.length) return null;
   const prefer = OP_TOOL_PREFER[op.id];
   const pool = prefer && candidates.some(prefer) ? candidates.filter(prefer) : candidates;
@@ -152,7 +155,7 @@ function loadTools() {
 }
 
 const state = {
-  files: { copper: null, edge: null, drill: null, silk: null },
+  files: normalizeJobFiles(),
   result: null,
   view: '2d',
   viewer3d: null,
@@ -329,38 +332,46 @@ function logSettingChanges() {
   loggedSettings = cur;
 }
 
-const PATTERNS = {
-  copper: [/f[_.]?cu/i, /\.gtl$/i],
-  edge: [/edge[_.]?cuts/i, /\.gm1$/i, /\.gko$/i, /profile/i],
-  drill: [/\.drl$/i, /-pth/i, /\.xln$/i],
-  silk: [/f[_.]?silk/i, /\.gto$/i],
-};
-
 // ---------- files ----------
-function detectRole(name) {
-  for (const [role, pats] of Object.entries(PATTERNS)) if (pats.some((p) => p.test(name))) return role;
-  return null;
-}
-function setFile(role, name, content) {
-  state.files[role] = { name, content };
+function detectRole(name) { return detectFileRole(name); }
+function refreshFileSlot(role) {
   const slot = $(`.slot[data-role="${role}"]`);
-  slot.classList.add('filled');
-  $('[data-name]', slot).textContent = name;
-  $('#generate').disabled = !state.files.copper;
+  if (!slot) return;
+  const file = state.files[role];
+  const list = Array.isArray(file) ? file : (file ? [file] : []);
+  slot.classList.toggle('filled', list.length > 0);
+  $('[data-name]', slot).textContent = list.map((f) => f.name).join(', ') || '—';
+}
+function hasCopper() { return !!(state.files.copper || state.files.bottomCopper); }
+function setFile(role, name, content) {
+  if (role === 'drill') {
+    const old = normalizeJobFiles(state.files).drill;
+    state.files.drill = sortDrillFiles([...old.filter((f) => f.name !== name), { name, content }]);
+  } else state.files[role] = { name, content };
+  refreshFileSlot(role);
+  $('#generate').disabled = !hasCopper();
   scheduleGenerate();
 }
 async function handleFiles(fileList) {
+  const imported = new Set();
   for (const file of fileList) {
     const content = await file.text();
     const role = detectRole(file.name) || guessByContent(content);
-    if (role) setFile(role, file.name, content);
+    if (role) { setFile(role, file.name, content); imported.add(role); }
     else toast(t('files.unknown', { name: file.name }), true);
+  }
+  if (imported.has('copper') || imported.has('bottomCopper')) {
+    const side = document.querySelector('[data-path="stock.copperSide"]');
+    if (side) side.value = imported.has('copper') ? 'top' : 'bottom';
+    scheduleGenerate();
   }
 }
 function guessByContent(c) {
   if (/M48|T\d+C[\d.]+/.test(c) && !/%FS/.test(c)) return 'drill';
   if (/FileFunction,Profile/.test(c)) return 'edge';
+  if (/FileFunction,(?:Legend|Silkscreen),Bot/i.test(c)) return 'bottomSilk';
   if (/Silkscreen|Legend/.test(c)) return 'silk';
+  if (/FileFunction,Copper,.*Bot/i.test(c)) return 'bottomCopper';
   if (/FileFunction,Copper/.test(c)) return 'copper';
   return null;
 }
@@ -381,6 +392,12 @@ function readConfig() {
   cfg.stock = cfg.stock || {};
   cfg.stock.material = $('#matPreset')?.value || 'custom';
   cfg.stock.sides = state.matSides || 'single';
+  const valid = validToolAssignments(cfg);
+  if (JSON.stringify(valid) !== JSON.stringify(state.assignment)) {
+    state.assignment = valid;
+    cfg.toolAssignment = valid;
+    saveJSON('makera_assignment', valid);
+  }
   return cfg;
 }
 function setDeep(obj, dotted, value) {
@@ -392,6 +409,7 @@ function setDeep(obj, dotted, value) {
 
 // ---------- generate ----------
 let genTimer = null;
+let generationVersion = 0;
 // Central header readout of the job's start point (work coordinates) = the
 // placement offset the milling / scan-margin begins at.
 function renderStartPoint() {
@@ -401,26 +419,24 @@ function renderStartPoint() {
   el.textContent = t('hdr.start', { x: p.x, y: p.y });
 }
 function scheduleGenerate() {
+  generationVersion++;
+  if (state.result) state.result.stale = true;
   drawMaterialPreview(); // live material preview even before a board is loaded
   renderStartPoint();
   logSettingChanges(); // record every setting change in the process log
   autosaveProject(); // persist config changes (offset, feeds, …) — survive a reload
-  if (!state.files.copper) return;
+  if (!hasCopper()) return;
   clearTimeout(genTimer);
   genTimer = setTimeout(generate, 350);
 }
 async function generate() {
-  if (!state.files.copper) return;
-  const body = {
-    copper: state.files.copper?.content || null,
-    edge: state.files.edge?.content || null,
-    drill: state.files.drill?.content || null,
-    silk: state.files.silk?.content || null,
-    config: readConfig(),
-  };
+  if (!hasCopper()) return;
+  const version = ++generationVersion;
   try {
+    const body = jobInput(state.files, readConfig());
     const res = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json();
+    if (version !== generationVersion) return;
     if (!res.ok) throw new Error(data.error || t('gen.error'));
     state.result = data;
     renderAll();
@@ -430,7 +446,15 @@ async function generate() {
     logEvent('log.generated', { n });
     flashButton($('#generate'));
     maybeAutoReview();
-  } catch (err) { toast(err.message, true); logEvent('log.genError', { msg: err.message }, 'error'); }
+  } catch (err) {
+    if (version !== generationVersion) return;
+    state.result = null;
+    $('[data-body="downloads"]').textContent = err.message;
+    renderRunFiles();
+    renderFab();
+    toast(err.message, true);
+    logEvent('log.genError', { msg: err.message }, 'error');
+  }
 }
 
 let autoReviewTimer = null;
@@ -584,7 +608,7 @@ function validateAssignments() {
   for (const op of ops) {
     const cur = state.assignment[op.id];
     const tool = cur != null ? state.tools.find((x) => x.number === cur) : null;
-    const typeOk = tool && tool.type === op.toolType;
+    const typeOk = toolFitsOperation(tool, op);
 
     // Solder-mask removal needs the DEDICATED spring-loaded UV mask remover —
     // never the isolation V-bit (both are "vbit", so a type check is not
@@ -616,7 +640,18 @@ function validateAssignments() {
       continue;
     }
 
-    if (typeOk) continue; // v-bit / end mill: any valid same-type tool is fine
+    if (requiresExactTool(op)) {
+      if (typeOk) continue;
+      let bit = state.tools.find((candidate) => toolFitsOperation(candidate, op));
+      if (!bit) {
+        bit = withToolDefaults({ number: nextNum(), type: op.toolType, diameter: op.diameter, collet: 2,
+          label: `PCB ${op.toolType} ${op.diameter.toFixed(2)}mm` });
+        state.tools.push(bit); toolsChanged = true;
+      }
+      state.assignment[op.id] = bit.number; changed = true;
+      continue;
+    }
+    if (typeOk) continue;
     const best = pickToolForOp(op);
     if (best) { state.assignment[op.id] = best.number; changed = true; }
     else if (cur != null) { delete state.assignment[op.id]; changed = true; }
@@ -690,9 +725,9 @@ function placementOffset() {
 // The placement the CURRENT result was generated with — machine commands
 // (scan margin / leveling / Z-probe) must match the generated G-code, not a
 // possibly newer input value that hasn't been re-generated yet.
-function activePlacement() {
-  const p = state.result?.placement;
-  return { x: Math.max(0, Number(p?.x) || 0), y: Math.max(0, Number(p?.y) || 0) };
+function activePlacement(side = null) {
+  const cfg = readConfig();
+  return placementForSide(state.result?.board, cfg, side || cfg.stock?.copperSide || 'top');
 }
 function setPlacementOffset(x, y) {
   const ox = $('#placeOffX');
@@ -1197,63 +1232,22 @@ function toolLabelFor(opId) {
   const t = num != null ? state.tools.find((x) => x.number === num) : null;
   return t ? `T${t.number} · ${t.label || t.type + ' ' + t.diameter}` : null;
 }
+function markFabDone(id, done) {
+  state.fab.done[id] = done;
+  if (done && (id.startsWith('flip') || id === 'orientBottom')) {
+    state.machine.heightMap = null;
+    state.machine.heightMapAssess = null;
+    const side = id.includes('Top') ? 'Top' : 'Bottom';
+    delete state.fab.done[`insertProbe${side}`];
+    delete state.fab.done[`autoSetup${side}`];
+  }
+}
 function buildFabSteps() {
-  const r = state.result;
-  if (!r) return [];
-  const cfg = readConfig();
-  const times = r.times?.byOp || {};
-  const steps = [];
-  const files = r.files || {};
-  const isoTool = toolLabelFor('isolation');
-
-  // Preparation & safety, ordered like the Makera "Config and Run": wired probe
-  // (margin/Z/leveling) first, cutting tool only afterwards.
-  steps.push({ id: 'fixate', kind: 'manual', title: t('step.fixate.t'), instr: t('step.fixate.i') });
-  // Primary action = one-click anchor-1 origin (M496.3 + G10 L20 at anchor 1,
-  // no offset), matching the diagram; freely-placed boards use jog + "set
-  // origin (XYZ)".
-  steps.push({ id: 'setOrigin', kind: 'setup', action: 'setOriginAnchor1', title: t('step.setOrigin.t'), instr: t('step.setOrigin.i') });
-  steps.push({ id: 'insertProbe', kind: 'setup', action: 'probeIn', title: t('step.insertProbe.t'), instr: t('step.insertProbe.i') });
-  steps.push({ id: 'autoSetup', kind: 'setup', action: 'autoSetup', title: t('step.autoSetup.t'), instr: t('step.autoSetup.i') });
-  steps.push({ id: 'insertTool', kind: 'manual', title: t('step.insertTool.t'), tool: isoTool, instr: t('step.insertTool.i') });
-
-  steps.push({ id: 'isolation', kind: 'mill', title: t('step.isolation.t'), tool: isoTool, file: files['1_isolation.nc'] ? Object.keys(files).find((f) => f.startsWith('1_')) : null, est: times.isolation });
-
-  // Optional copper clearing directly after isolation (same order as the
-  // generated files and the report: 1_isolation.nc → 1b_clearing.nc).
-  const clearingFile = Object.keys(files).find((f) => f.includes('clearing'));
-  if (clearingFile) {
-    steps.push({ id: 'clearing', kind: 'mill', title: t('step.clearing.t'), tool: toolLabelFor('clearing'), file: clearingFile, est: times.clearing });
-  }
-
-  if (cfg.solderMask?.enable) {
-    steps.push({ id: 'clean', kind: 'manual', title: t('step.clean.t'), instr: t('step.clean.i') });
-    steps.push({ id: 'applyMask', kind: 'manual', title: t('step.applyMask.t'), instr: t('step.applyMask.i') });
-    steps.push({ id: 'cureMask', kind: 'dry', title: t('step.cureMask.t'), instr: t('step.cureMask.i'), dryMin: 10 });
-    // Automatic when a toolpath was derived (pads from copper + drills); falls
-    // back to a manual step when nothing could be derived.
-    const maskFile = Object.keys(files).find((f) => f.includes('soldermask'));
-    const maskNum = state.assignment.maskRemove;
-    const maskToolLabel = (maskNum != null ? `T${maskNum} · ` : '') + t('tool.maskRemover');
-    steps.push(maskFile
-      ? { id: 'removeMask', kind: 'mill', title: t('step.removeMask.t'), tool: maskToolLabel, file: maskFile, est: times.maskRemove, instr: t('step.removeMask.i') }
-      : { id: 'removeMask', kind: 'manual', title: t('step.removeMask.t'), tool: maskToolLabel, instr: t('step.removeMask.i') });
-  }
-  for (const g of r.stats.drillGroups) {
-    const id = `drill:${g.diameter.toFixed(2)}`;
-    const file = Object.keys(files).find((f) => f.includes(`drill_${g.diameter.toFixed(2)}`));
-    steps.push({ id, kind: 'mill', title: t('step.drill.t', { dia: g.diameter.toFixed(2), n: g.holes }), tool: toolLabelFor(id), file, est: times[id] });
-  }
-  if (files['4_outline.nc'] || Object.keys(files).some((f) => f.includes('outline'))) {
-    const file = Object.keys(files).find((f) => f.includes('outline'));
-    steps.push({ id: 'outline', kind: 'mill', title: t('step.outline.t'), tool: toolLabelFor('outline'), file, est: times.outline });
-  }
-  const laserFile = Object.keys(files).find((f) => f.includes('silkscreen_laser'));
-  if (laserFile) {
-    steps.push({ id: 'laser', kind: 'mill', title: t('step.laser.t'), tool: toolLabelFor('laser') || t('step.laser.tool'), file: laserFile, est: times.laser });
-  }
-  steps.push({ id: 'finish', kind: 'manual', title: t('step.finish.t'), instr: t('step.finish.i') });
-  return steps;
+  const maskNum = state.assignment.maskRemove;
+  return buildFabricationSteps(state.result, readConfig(), {
+    t, toolLabelFor,
+    maskToolLabel: (maskNum != null ? `T${maskNum} · ` : '') + t('tool.maskRemover'),
+  });
 }
 // ---------- step illustrations (to real Carvera Air proportions) ----------
 // Work area 300 × 200 mm, anchor 1 at the front-left corner, MDF waste board
@@ -1430,17 +1424,17 @@ function stepDiagram(step) {
         { c: '#8f6a3f', stroke: '#a97f4c', label: t('dg.lgWaste') },
         { c: '#48566e', label: t('dg.lgClamps') },
       ]);
-    return svgWrap(inner, 500, 285) + sideStack();
+    return svgWrap(inner, 500, 285) + (readConfig().dowels?.enable ? '' : sideStack());
   }
   if (id === 'insertTool') return spindleSide('vbit');
-  if (id === 'insertProbe') return spindleSide('probe');
+  if (id.startsWith('insertProbe')) return spindleSide('probe');
   if (id === 'setOrigin') {
     const inner = bedBase() + boardRect().svg + originDot() +
       `<text x="${asx(WOFF.x) + 8}" y="${asy(WOFF.y) + 20}" class="lbl blue">${t('dg.origin')}</text>`;
     return svgWrap(inner);
   }
   if (id === 'probeZ') return spindleSide('probe');
-  if (id === 'autoSetup') {
+  if (id.startsWith('autoSetup')) {
     const b = boardRect();
     let grid = '';
     for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++)
@@ -1660,7 +1654,7 @@ function updateJobMonitorFromPoll(d, s) {
       logEvent('log.stepDone', { title });
       // Config & Run / auto-leveling finished → pull the height map from the
       // machine log (the G32 output is already there — no extra command).
-      if (job.stepId === 'autoSetup' || job.stepId === 'levelMap') fetchHeightMap();
+      if (job.stepId?.startsWith('autoSetup') || job.stepId === 'levelMap') fetchHeightMap();
     } else if (ev.state === JOB_STATE.FAILED) {
       const title = job.stepId ? stepTitleById(job.stepId, job.name) : (job.name || '');
       toast(t('job.stepFailed', { title }), true);
@@ -1696,7 +1690,7 @@ function renderFab() {
       actions = `${badge}${s.file ? `<button class="btn small" data-fabrun="${i}" ${dis}>${t('fab.run')}</button>` : `<span class="muted">${t('fab.noFile')}</span>`}<button class="btn small ghost" data-fabdone="${s.id}">${done ? t('fab.doneMark') : doneLbl}</button>`;
     } else if (s.kind === 'setup') {
       // Config & Run: show the parsed height-map verdict right on the step.
-      const hm = s.id === 'autoSetup' ? hmChipHtml() : '';
+      const hm = s.id.startsWith('autoSetup') ? hmChipHtml() : '';
       actions = `${badge}${hm}<button class="btn small" data-fabaction="${s.action}" data-fabidx="${i}" ${dis}>${t('fab.exec')}</button><button class="btn small ghost" data-fabdone="${s.id}">${done ? t('fab.doneMark') : doneLbl}</button>`;
     } else if (s.kind === 'dry') {
       actions = `<span class="fab-dry"><input type="number" value="${s.dryMin}" data-drymin="${s.id}" /> ${t('fab.min')} <button class="btn small" data-drystart="${s.id}">${t('fab.timer')}</button><span class="fab-timer" data-drytimer="${s.id}"></span></span><button class="btn small ghost" data-fabdone="${s.id}">${done ? t('fab.doneMark') : doneLbl}</button>`;
@@ -1722,9 +1716,10 @@ function renderFab() {
   $$('[data-fabaction]', host).forEach((b) => b.addEventListener('click', () => {
     if (!state.machine.connected) { switchWf('machine'); return toast(t('machine.connectFirst'), true); }
     if (!stepGateOk(Number(b.dataset.fabidx))) return;
-    machineAction(b.dataset.fabaction);
+    const step = state.fab.steps[Number(b.dataset.fabidx)];
+    machineAction(b.dataset.fabaction, step.id, step.side);
   }));
-  $$('[data-fabdone]', host).forEach((b) => b.addEventListener('click', () => { const id = b.dataset.fabdone; state.fab.done[id] = !state.fab.done[id]; renderFab(); drawFab(); autosaveProject(); }));
+  $$('[data-fabdone]', host).forEach((b) => b.addEventListener('click', () => { const id = b.dataset.fabdone; markFabDone(id, !state.fab.done[id]); renderFab(); drawFab(); autosaveProject(); }));
   $$('[data-drystart]', host).forEach((b) => b.addEventListener('click', () => startDryTimer(b.dataset.drystart)));
 
   const est = state.result.times?.total;
@@ -1765,10 +1760,10 @@ function renderWizard(activeIdx) {
     if (s.kind === 'mill') return fabRun(s);
     if (s.kind === 'setup') {
       if (!state.machine.connected) { switchWf('machine'); return toast(t('machine.connectFirst'), true); }
-      return machineAction(s.action);
+      return machineAction(s.action, s.id, s.side);
     }
   });
-  $('#fwNext', el)?.addEventListener('click', () => { state.fab.done[s.id] = true; state.fab.view = null; renderFab(); drawFab(); autosaveProject(); });
+  $('#fwNext', el)?.addEventListener('click', () => { markFabDone(s.id, true); state.fab.view = null; renderFab(); drawFab(); autosaveProject(); });
 }
 // ---------- job-start safety gate (Z / leveling plausibility) ----------
 // Cheap, high-signal checks BEFORE a cutting job starts. They exist because a
@@ -1816,6 +1811,7 @@ function jobSafetyGateOk() {
 // start button is disabled immediately (startJobMonitor re-renders), the poll
 // loop then drives running → waitingToolChange → done/failed.
 async function fabRun(step) {
+  if (state.result?.stale) return toast(t('gen.refreshFirst'), true);
   const file = step.file;
   const gcode = state.result?.files?.[file];
   if (!gcode) return toast(t('fab.notFound'), true);
@@ -1907,7 +1903,9 @@ function fabGeom(step) {
   if (step.id === 'isolation') return { polys: p.isolation.flat().map(toXY), dots: [] };
   if (step.id === 'clearing') return { polys: (p.clearing || []).map(toXY), dots: [] };
   if (step.id === 'outline') return { polys: (p.outline || []).map((l) => toXY(l.pts)), dots: [] };
-  if (step.id === 'laser') return { polys: (p.laser || []).map(toXY), dots: [] };
+  if (step.id === 'laser' || step.id === 'bottomLaser') return { polys: (step.id === 'laser' ? p.laser || [] : p.bottomLaser || []).map(toXY), dots: [] };
+  if (step.id === 'slots') return { polys: (p.slots || []).map((s) => [{ x: s.x1, y: s.y1 }, { x: s.x2, y: s.y2 }]), dots: [] };
+  if (step.id === 'dowels') return { polys: [], dots: p.dowels || [] };
   if (step.id === 'removeMask') {
     const polys = (p.maskRemoval || []).map(toXY);
     return polys.length ? { polys, dots: [] } : { polys: [], dots: (p.maskPlunges || []) };
@@ -2865,7 +2863,7 @@ function initHelpTips() {
   document.addEventListener('click', (e) => { if (e.target instanceof Element && e.target.closest('.help')) { e.preventDefault(); e.stopPropagation(); } }, true);
   window.addEventListener('scroll', hideHelpTip, true);
 }
-function machineAction(action) {
+function machineAction(action, stepId = null, side = null) {
   const b = state.result?.board;
   const w = b ? b.width.toFixed(2) : 0;
   const h = b ? b.height.toFixed(2) : 0;
@@ -2978,8 +2976,8 @@ function machineAction(action) {
       // inserts the tool change itself (overlay pops, then it calibrates).
       const { i, j } = levelingGrid(b.width, b.height);
       if (confirm(t('confirm.autoSetup', { i, j }))) {
-        machineCommand(configAndRunCommand(b.width, b.height, { i, j }, activePlacement()));
-        startJobMonitor('autoSetup', 'M495 Config & Run', 'command');
+        machineCommand(configAndRunCommand(b.width, b.height, { i, j }, activePlacement(side)));
+        startJobMonitor(stepId || 'autoSetup', 'M495 Config & Run', 'command');
         toast(t('machine.cmdSent'));
       }
       return;
@@ -3017,6 +3015,7 @@ function renderRunFiles() {
   if (files['0_full_job.nc']) sel.value = '0_full_job.nc';
 }
 async function machineUpload(start) {
+  if (state.result?.stale) return toast(t('gen.refreshFirst'), true);
   if (!state.machine.connected) return toast(t('machine.notConnected'), true);
   const name = $('#runFile').value;
   const gcode = state.result?.files?.[name];
@@ -3675,19 +3674,15 @@ function projectSnapshot() {
   };
 }
 function hasWorkspace() {
-  return !!(state.files.copper || state.files.edge || state.files.drill || state.files.silk);
+  return Object.values(state.files).some((f) => Array.isArray(f) ? f.length > 0 : !!f);
 }
 // opts.freshProject: true for new/load/import (reset manual ticks + monitors),
 // false when restoring the SAME project after a page reload (keep the ticks).
 function applyProject(p, { freshProject = true } = {}) {
   if (!p) return;
-  state.files = { copper: null, edge: null, drill: null, silk: null };
-  for (const role of ['copper', 'edge', 'drill', 'silk']) {
-    const f = p.files?.[role];
-    const slot = $(`.slot[data-role="${role}"]`);
-    if (f && f.content) { state.files[role] = { name: f.name, content: f.content }; slot.classList.add('filled'); $('[data-name]', slot).textContent = f.name; }
-    else if (slot) { slot.classList.remove('filled'); $('[data-name]', slot).textContent = '—'; }
-  }
+  state.files = normalizeJobFiles(p.files);
+  for (const role of Object.keys(state.files)) refreshFileSlot(role);
+  $('#generate').disabled = !hasCopper();
   // The placement offset is part of the project; a project without one (older
   // snapshot / new project) falls back to the default corner position.
   setPlacementOffset(0, 0);
@@ -3697,6 +3692,7 @@ function applyProject(p, { freshProject = true } = {}) {
     if (!el) continue;
     if (el.type === 'checkbox') el.checked = !!val; else el.value = val;
   }
+  if (!p.form?.['stock.copperSide']) document.querySelector('[data-path="stock.copperSide"]').value = state.files.copper ? 'top' : 'bottom';
   if (p.matPreset && $('#matPreset')) $('#matPreset').value = p.matPreset;
   state.matSides = p.matSides || 'single';
   if (Array.isArray(p.tools) && p.tools.length) { state.tools = p.tools.map(withToolDefaults); saveJSON('makera_tools', state.tools); }
@@ -3713,7 +3709,7 @@ function applyProject(p, { freshProject = true } = {}) {
   renderLog();
   loadMachineLog(); // per-project machine console (continuous across reloads)
   renderMachineConsole();
-  $('#generate').disabled = !state.files.copper;
+  $('#generate').disabled = !hasCopper();
   state.result = null;
   if (freshProject) {
     // New board = new physical setup: manual assistant/fabrication ticks and
@@ -3734,7 +3730,7 @@ function applyProject(p, { freshProject = true } = {}) {
   renderTools();
   renderAssignments();
   drawMaterialPreview();
-  if (state.files.copper) generate(); else renderFab();
+  if (hasCopper()) generate(); else renderFab();
 }
 function fmtDate(ts) {
   if (!ts) return '';

@@ -19,13 +19,13 @@ export function generateDrill(drills, cfg) {
 
     for (const d of drills) {
       const effDia = remap.get(round3(d.diameter)) ?? d.diameter;
-      if (d.slots && d.slots.length) {
+      if (d.slots && d.slots.length && cfg.slots?.enable === false) {
         slotWarnings.push(
           `Tool ${d.tool} (${d.diameter.toFixed(2)} mm) has ${d.slots.length} slot(s); slots are not drilled and must be routed separately.`,
         );
       }
       if (!d.holes.length) continue;
-      if (effDia < millDia - 0.02) {
+      if (effDia < millDia - 1e-6) {
         undersized.add(round3(effDia));
       }
       for (const h of d.holes) {
@@ -35,8 +35,8 @@ export function generateDrill(drills, cfg) {
 
     if (undersized.size) {
       const list = [...undersized].sort((a, b) => a - b).map((v) => `${v.toFixed(2)} mm`).join(', ');
-      slotWarnings.push(
-        `Hole diameter(s) ${list} are smaller than drill.millDiameter (${millDia.toFixed(2)} mm) and will be plunged oversized unless a smaller milling bit is configured.`,
+      throw new RangeError(
+        `Hole diameter(s) ${list} are smaller than drill.millDiameter (${millDia.toFixed(2)} mm). Configure a smaller milling bit; no program was generated.`,
       );
     }
 

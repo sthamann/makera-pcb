@@ -80,8 +80,8 @@ app.get('/api/example', (req, res) => {
 
 app.post('/api/generate', (req, res) => {
   try {
-    const { copper, edge, drill, silk, config } = req.body || {};
-    const result = runPipeline({ copper, edge, drill, silk, config });
+    const { copper, edge, drill, silk, bottomSilk, config } = req.body || {};
+    const result = runPipeline({ copper, edge, drill, silk, bottomSilk, config });
     res.json({
       board: result.board,
       origin: result.origin,

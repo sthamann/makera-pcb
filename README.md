@@ -374,6 +374,18 @@ and geometry stay board-local, feeds the fit check, snap + clamp rules),
 operation completeness per config, the AI prompt/parse helpers, and an end-to-end run on
 the real I²C board.
 
+## Contributor workflow integration
+
+The browser and CLI accept single-sided top or bottom copper, both silkscreen layers and all drill files from one export. Import keeps PTH, Via and NPTH files in a deterministic order, including `.DRD`; saved browser projects retain the complete set. Select the copper face explicitly when both layers are loaded. Bottom-side programs mirror X around the stock center when alignment dowels are enabled and around the board otherwise.
+
+The fabrication guide uses the pipeline's explicit operation-to-file mapping. Helical hole milling, routed slots and alignment holes each appear with their generated program. A face change adds a manual alignment step and a fresh probe/setup step. Top silkscreen is applied before flipping to bottom copper; opposite-face engraving finishes before the outer outline is cut. Probing uses the same mirrored stock position as the cutting program.
+
+Helical milling refuses holes smaller than the configured cutter. Generation returns an error and no new program for that input; the browser clears old program actions after a failed regeneration. Choose a smaller cutter or use matching drill bits. Tool diameter and machine setup still need to match the physical job.
+
+`npm test` includes the shared import/restore path, operation completeness, face setup placement and real HTTP requests for multi-file drilling and bottom silkscreen. Tests use the committed 98 × 53 mm I²C fixture with 58 holes, including four 3.2 mm mounting holes; they do not depend on a neighboring checkout. The separate stock-fit tests also retain the historical 138.5 × 30 mm geometry. GitHub Actions runs the suite and verifies the rebuilt viewer bundle on pull requests.
+
+The combined change preserves the original commits from contributor PRs #8, #9 and #14. The broader audit in #12 still includes separate metadata/thumbnail and vacuum-default policy questions; this integration does not claim to resolve those remaining items.
+
 ## Author
 
 Built by [Stefan Hamann](https://stefan-hamann.de/), co-founder of Shopware and author of the handbook [Agentic Commerce](https://www.agentic-commerce.sh/).

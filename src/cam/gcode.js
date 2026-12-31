@@ -602,9 +602,9 @@ export function drillGcode(group, cfg, origin, tool = null, meta = null) {
   return e.toString();
 }
 
-export function slotGcode(slotsGen, cfg, origin, tool = null) {
+export function slotGcode(slotsGen, cfg, origin, tool = null, meta = null) {
   const e = new Emitter();
-  fileHeader(e, `routed slots (cutter ${slotsGen.cutterDiameter.toFixed(2)} mm, ${slotsGen.slots.length} slot(s))`);
+  fileHeader(e, `routed slots (cutter ${slotsGen.cutterDiameter.toFixed(2)} mm, ${slotsGen.slots.length} slot(s))`, cfg, singleToolMeta(tool, 'slots', 'endmill', slotsGen.cutterDiameter, meta), { origin });
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool, cfg);
   spindleOn(e, tool?.rpm ?? cfg.slots?.rpm ?? 12000, cfg);
@@ -614,14 +614,14 @@ export function slotGcode(slotsGen, cfg, origin, tool = null) {
   return e.toString();
 }
 
-export function dowelGcode(dowels, cfg, tool = null) {
+export function dowelGcode(dowels, cfg, tool = null, meta = null) {
   const e = new Emitter();
   const dia = Number(dowels.diameter ?? cfg.dowels?.diameter ?? 2.0);
   const depth = Number(dowels.depth ?? cfg.dowels?.depth ?? 8.0);
   const peck = Math.max(0.05, Number(dowels.peck ?? cfg.dowels?.peck ?? 1.0));
   const plungeFeed = Math.max(10, Number(dowels.plungeFeed ?? cfg.dowels?.plungeFeed ?? 200));
   const rpm = tool?.rpm ?? Number(dowels.rpm ?? cfg.dowels?.rpm ?? 10000);
-  fileHeader(e, `alignment dowel pins ${dia.toFixed(2)} mm (${dowels.holes.length} holes, depth ${depth.toFixed(2)} mm)`);
+  fileHeader(e, `alignment dowel pins ${dia.toFixed(2)} mm (${dowels.holes.length} holes, depth ${depth.toFixed(2)} mm)`, cfg, singleToolMeta(tool, 'dowels', 'drill', dia, meta));
   e.comment('Drill symmetric alignment holes through the blank into the wasteboard before flipping.');
   e.g0(null, null, cfg.safeZ);
   emitToolChange(e, tool, cfg);

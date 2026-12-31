@@ -4,23 +4,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const PATTERNS = {
-  copper: [/f[_.]?cu/i, /\.gtl$/i],
-  bottomCopper: [/b[_.]?cu/i, /bottom[_.-]?layer/i, /\.gbl$/i],
-  edge: [/edge[_.]?cuts/i, /\.gm1$/i, /\.gko$/i, /profile/i],
-  silk: [/f[_.]?silk/i, /\.gto$/i],
-  bottomSilk: [/b[_.]?silk/i, /\.gbo$/i],
-};
+import { FILE_PATTERNS as PATTERNS, sortDrillFiles } from '../web/public/job-files.js';
 
 const DRILL_EXT_PRIMARY = /\.(drl|drd|xln)$/i;
 const DRILL_FALLBACK = [/-pth/i, /\.nc$/i];
-
-function drillSortRank(name) {
-  if (/npth/i.test(name)) return 2;
-  if (/via/i.test(name)) return 1;
-  if (/pth/i.test(name)) return 0;
-  return 3;
-}
 
 function discoverDrills(entries) {
   let hits = entries.filter((f) => DRILL_EXT_PRIMARY.test(f));
@@ -33,12 +20,7 @@ function discoverDrills(entries) {
       }
     }
   }
-  return hits.slice().sort((a, b) => {
-    const ra = drillSortRank(a);
-    const rb = drillSortRank(b);
-    if (ra !== rb) return ra - rb;
-    return a.localeCompare(b);
-  });
+  return sortDrillFiles(hits.map((name) => ({ name }))).map((f) => f.name);
 }
 
 function firstMatch(files, patterns) {

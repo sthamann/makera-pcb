@@ -94,14 +94,9 @@ test('helical pocket clears large hole with multiple concentric rings (no center
   assert.ok(Math.abs(2 * maxR + 0.6 - 3.2) < 0.005, `finished diameter ${2 * maxR + 0.6} expected 3.2`);
 });
 
-test('drill.strategy=mill warns and falls back to plunge when hole is smaller than bit', () => {
+test('drill.strategy=mill refuses holes smaller than the configured bit', () => {
   const cfg = mergeConfig(defaultConfig, {
     drill: { strategy: 'mill', millDiameter: 0.8 },
   });
-  const res = generateDrill([{ tool: 'T1', diameter: 0.5, holes: [{ x: 5, y: 5 }] }], cfg);
-  assert.equal(res.warnings.length, 1);
-  assert.match(res.warnings[0], /smaller than drill\.millDiameter/i);
-  const gcode = drillGcode(res.groups[0], cfg, { x: 0, y: 0 }, { number: 6, rpm: 12000 });
-  assert.ok(!/helical pocket/.test(gcode), 'undersized hole falls back to peck plunge');
-  assert.match(gcode, /Z-1\.8\b/);
+  assert.throws(() => generateDrill([{ tool: 'T1', diameter: 0.5, holes: [{ x: 5, y: 5 }] }], cfg), /smaller than drill\.millDiameter/i);
 });

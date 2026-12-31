@@ -17,6 +17,7 @@ import {
   SOLDER_MASK_REMOVER_DIAMETER, SOLDER_MASK_REMOVER_RPM, LASER_SPOT_DIAMETER,
 } from './config.js';
 import { boundingBox } from './geometry/clipper.js';
+import { requiresExactTool, toolFitsOperation } from '../web/public/tool-assignment.js';
 
 export function runPipeline({ copper, edge, drill, silk, bottomSilk, config = {} } = {}) {
   const cfg = mergeConfig(defaultConfig, config);
@@ -218,6 +219,7 @@ export function runPipeline({ copper, edge, drill, silk, bottomSilk, config = {}
       dowelsInfo,
       cfg,
       resolveFileTool('dowels', dowelsInfo.rpm, DEFAULT_TOOL_NUMBER.dowel),
+      makeMeta(resolveFileTool('dowels', dowelsInfo.rpm, DEFAULT_TOOL_NUMBER.dowel), 'dowels', 'drill', dowelsInfo.diameter, times.byOp.dowels),
     );
   }
   {
@@ -286,6 +288,7 @@ export function runPipeline({ copper, edge, drill, silk, bottomSilk, config = {}
       withTool('slots', 'slots'),
       copperOrigin,
       resolveFileTool('slots', cfg.slots?.rpm ?? 12000, DEFAULT_TOOL_NUMBER.slots),
+      makeMeta(resolveFileTool('slots', cfg.slots?.rpm ?? 12000, DEFAULT_TOOL_NUMBER.slots), 'slots', 'endmill', slotsGen.cutterDiameter, times.byOp.slots),
     );
     idx++;
   }
@@ -320,7 +323,7 @@ export function runPipeline({ copper, edge, drill, silk, bottomSilk, config = {}
   if (bottomLaserOn) {
     const name = `${idx}_bottom_silkscreen_laser.nc`;
     fileNames.bottomLaser = name;
-    files[name] = laserGcode(bottomSilkStrokes, cfg, bottomOrigin);
+    files[name] = laserGcode(bottomSilkStrokes, cfg, bottomOrigin, makeMeta(null, 'bottom_silkscreen_laser', 'laser', LASER_SPOT_DIAMETER, times.byOp.bottomLaser));
     idx++;
   }
   if (cfg.laser?.enable && !silkStrokes.length && !bottomSilkStrokes.length) {
@@ -413,6 +416,17 @@ export function runPipeline({ copper, edge, drill, silk, bottomSilk, config = {}
       rpm: 0,
       separate: true,
     });
+  }
+
+  // Keep the program identity independent of filename spelling and drill strategy.
+  for (const op of operations) {
+    const assigned = toolForOp(op.id);
+    if (assigned && requiresExactTool(op) && !toolFitsOperation(assigned, op)) {
+      throw new RangeError(`Assigned tool T${assigned.number} does not match ${op.id}: requires ${op.toolType} ${op.diameter.toFixed(3)} mm.`);
+    }
+    op.file = op.id.startsWith('drill:')
+      ? fileNames.drill[drillGroupsSorted.find((g) => `drill:${g.bitDiameter.toFixed(2)}` === op.id)?.tool]
+      : fileNames[op.id];
   }
 
   // Combined single program with M6 tool changes (if the caller assigned
@@ -682,7 +696,9 @@ function buildPreview({ origin, board, copperPolys, silkPolys, bottomSilkPolys, 
   const slots = (slotsGen?.slots || []).map((s) => {
     const [x1, y1] = tx(s.x1, s.y1);
     const [x2, y2] = tx(s.x2, s.y2);
-    return {
+    return { x1, y1, x2, y2, width: s.width };
+  });
+  return {
     board,
     thickness: cfg.material.thickness,
     copperSide: cfg.stock?.copperSide || 'top',
